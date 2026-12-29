@@ -126,6 +126,7 @@ def _bake_vertex_colors_png(
     colors_rgb: np.ndarray | None,
     fallback_rgb: tuple[float, float, float] = (0.68, 0.64, 0.60),
     size: int = 128,
+    tris: np.ndarray | None = None,
 ) -> tuple[bytes, list[float]]:
     """Bake per-vertex RGB [0..1] onto a padded 2D PNG texture + return median dominant RGB."""
     if colors_rgb is None or len(colors_rgb) == 0:
@@ -136,21 +137,38 @@ def _bake_vertex_colors_png(
         tex[:, :, 2] = b
         return _encode_rgb_png(tex), [round(r / 255.0, 3), round(g / 255.0, 3), round(b / 255.0, 3)]
 
-    cols = np.clip(colors_rgb[:, :3].astype(np.float32), 0.0, 1.0)
+    cols = colors_rgb[:, :3].astype(np.float32)
+    if float(cols.max()) > 1.01:
+        cols = cols / 255.0
+    cols = np.clip(cols, 0.0, 1.0)
     dom = np.median(cols, axis=0)
     dom_rgb = [round(float(dom[0]), 3), round(float(dom[1]), 3), round(float(dom[2]), 3)]
 
     accum = np.zeros((size, size, 3), dtype=np.float64)
     counts = np.zeros((size, size), dtype=np.int32)
-    px = np.clip((uvs[:, 0] * (size - 1)).astype(np.int32), 0, size - 1)
-    py = np.clip((uvs[:, 1] * (size - 1)).astype(np.int32), 0, size - 1)
+    splat_uv = uvs
+    splat_col = cols
+    if tris is not None and len(tris) > 0:
+        i0, i1, i2 = tris[:, 0], tris[:, 1], tris[:, 2]
+        c_uv = (uvs[i0] + uvs[i1] + uvs[i2]) / 3.0
+        c_col = (cols[i0] + cols[i1] + cols[i2]) / 3.0
+        m01_uv = 0.5 * (uvs[i0] + uvs[i1])
+        m01_col = 0.5 * (cols[i0] + cols[i1])
+        m12_uv = 0.5 * (uvs[i1] + uvs[i2])
+        m12_col = 0.5 * (cols[i1] + cols[i2])
+        m20_uv = 0.5 * (uvs[i2] + uvs[i0])
+        m20_col = 0.5 * (cols[i2] + cols[i0])
+        splat_uv = np.vstack([uvs, c_uv, m01_uv, m12_uv, m20_uv])
+        splat_col = np.vstack([cols, c_col, m01_col, m12_col, m20_col])
+    px = np.clip((splat_uv[:, 0] * (size - 1)).astype(np.int32), 0, size - 1)
+    py = np.clip((splat_uv[:, 1] * (size - 1)).astype(np.int32), 0, size - 1)
 
     for dy in (-1, 0, 1):
         for dx in (-1, 0, 1):
             w = 2 if (dx == 0 and dy == 0) else 1
             yy = np.clip(py + dy, 0, size - 1)
             xx = np.clip(px + dx, 0, size - 1)
-            np.add.at(accum, (yy, xx), cols * w)
+            np.add.at(accum, (yy, xx), splat_col * w)
             np.add.at(counts, (yy, xx), w)
 
     mask = counts > 0
@@ -729,6 +747,7 @@ def prepare_neural_full_glb(
     bake_size: int = 512,
     min_height: float = 0.65,
     max_height: float = 2.4,
+    source_backend: str = "",
 ) -> dict[str, Any]:
     """Normalize a full neural GLB (TripoSR/Hunyuan3D/TRELLIS.2): ground Y=0, keep +X front, bake COLOR_0 -> PBR PNG."""
     raw_p = Path(raw_glb)
@@ -756,7 +775,8 @@ def prepare_neural_full_glb(
             "bounds_yup": {"min": nmin, "max": nmax},
         }
 
-    # Vertex-colored neural mesh (TripoSR): preserve +X front / +Y up, ground Y=0, bake COLOR_0 -> PBR texture + TANGENT.
+    # Vertex-colored neural mesh (TripoSR): orient upright (+Y up, +X front), ground Y=0, bake COLOR_0 -> PBR texture + TANGENT.
+    is_triposr_raw = str(source_backend or "").strip().lower() == "triposr"
     all_pos: list[np.ndarray] = []
     all_nrm: list[np.ndarray] = []
     all_uv: list[np.ndarray] = []
@@ -771,6 +791,14 @@ def prepare_neural_full_glb(
             if "POSITION" not in attrs:
                 continue
             pos_y = _read_accessor(gltf, bin_bytes, int(attrs["POSITION"])).astype(np.float32)
+            if is_triposr_raw:
+                # TripoSR run.py exports canonical Z-up (-X faces camera); match to_gradio_3d_orientation + AgentRig +X front:
+                # (x_raw, y_raw, z_raw) -> (-x_raw, +z_raw, +y_raw) [det = +1 proper rotation].
+                pos_rot = np.empty_like(pos_y)
+                pos_rot[:, 0] = -pos_y[:, 0]
+                pos_rot[:, 1] = pos_y[:, 2]
+                pos_rot[:, 2] = pos_y[:, 1]
+                pos_y = pos_rot
             n = len(pos_y)
             if n == 0:
                 continue
@@ -781,9 +809,11 @@ def prepare_neural_full_glb(
             tris = idx[: (len(idx) // 3) * 3].reshape((-1, 3)) + v_off
 
             nrm_y = (
-                _read_accessor(gltf, bin_bytes, int(attrs["NORMAL"])).astype(np.float32)
-                if "NORMAL" in attrs
-                else None
+                None if is_triposr_raw else (
+                    _read_accessor(gltf, bin_bytes, int(attrs["NORMAL"])).astype(np.float32)
+                    if "NORMAL" in attrs
+                    else None
+                )
             )
             uv_y = (
                 _read_accessor(gltf, bin_bytes, int(attrs["TEXCOORD_0"])).astype(np.float32)
@@ -794,7 +824,10 @@ def prepare_neural_full_glb(
             if "COLOR_0" in attrs:
                 c = _read_accessor(gltf, bin_bytes, int(attrs["COLOR_0"])).astype(np.float32)
                 if len(c) == n:
-                    col_arr = c[:, :3]
+                    c3 = c[:, :3]
+                    if float(c3.max()) > 1.01:
+                        c3 = c3 / 255.0
+                    col_arr = c3
                     has_any_col = True
 
             all_pos.append(pos_y)
@@ -811,6 +844,7 @@ def prepare_neural_full_glb(
     tris = np.vstack(all_tris).astype(np.uint32)
     cols = np.vstack(all_col) if has_any_col else None
     uvs = np.vstack(all_uv).astype(np.float32)
+    nrm = np.vstack(all_nrm).astype(np.float32)
 
     lo = pos.min(axis=0)
     hi = pos.max(axis=0)
@@ -827,16 +861,57 @@ def prepare_neural_full_glb(
     pos[:, 1] = (pos[:, 1] - y_min) * scale
     pos[:, 2] = (pos[:, 2] - cz) * scale
 
-    # Synthesize clean planar/cylindrical UVs only if original TEXCOORD_0 was missing
+    # Ensure outward triangle winding (protects against skimage vs torchmcubes sign conventions).
+    v0 = pos[tris[:, 0]]
+    v1 = pos[tris[:, 1]]
+    v2 = pos[tris[:, 2]]
+    signed_vol6 = float(np.sum(np.einsum("ij,ij->i", v0, np.cross(v1, v2))))
+    if signed_vol6 < -1e-6:
+        tris = tris[:, [0, 2, 1]]
+        nrm = np.zeros_like(pos)
+
+    # Synthesize non-overlapping Front/Back Split-Hemisphere UVs when TEXCOORD_0 is missing
+    # so back-of-head vertex colors NEVER smear across front facial details.
     if float(uvs.min()) < 0.0 or float(uvs.max() - uvs.min()) < 0.05:
+        tri_cx = (pos[tris[:, 0], 0] + pos[tris[:, 1], 0] + pos[tris[:, 2], 0]) / 3.0
+        front_mask = tri_cx >= 0.0
+        front_tris = tris[front_mask]
+        back_tris = tris[~front_mask]
         span_yz = max(float(pos[:, 2].max() - pos[:, 2].min()), float(pos[:, 1].max()), 1e-4)
-        u = np.clip(0.5 + (pos[:, 2] / span_yz) * 0.45, 0.02, 0.98)
-        v = np.clip(0.96 - (pos[:, 1] / span_yz) * 0.90, 0.02, 0.98)
-        uvs = np.column_stack([u, v]).astype(np.float32)
+        new_pos_parts: list[np.ndarray] = []
+        new_nrm_parts: list[np.ndarray] = []
+        new_uv_parts: list[np.ndarray] = []
+        new_col_parts: list[np.ndarray] = []
+        new_tri_parts: list[np.ndarray] = []
+        v_base = 0
+        for is_front, sub_tris in ((True, front_tris), (False, back_tris)):
+            if len(sub_tris) == 0:
+                continue
+            uniq, inv = np.unique(sub_tris.reshape(-1), return_inverse=True)
+            sp = pos[uniq]
+            sn = nrm[uniq]
+            st = inv.reshape((-1, 3)).astype(np.uint32) + v_base
+            # Front (+X): left atlas [0.02..0.48]; Back (-X): right atlas [0.52..0.98]
+            z_norm = np.clip(sp[:, 2] / span_yz, -0.5, 0.5)
+            u_center = 0.25 if is_front else 0.75
+            u_dir = 0.42 if is_front else -0.42
+            u_sub = np.clip(u_center + z_norm * u_dir, 0.02 if is_front else 0.52, 0.48 if is_front else 0.98)
+            v_sub = np.clip(0.97 - (sp[:, 1] / span_yz) * 0.92, 0.03, 0.97)
+            new_pos_parts.append(sp)
+            new_nrm_parts.append(sn)
+            new_uv_parts.append(np.column_stack([u_sub, v_sub]).astype(np.float32))
+            if cols is not None:
+                new_col_parts.append(cols[uniq])
+            new_tri_parts.append(st)
+            v_base += len(uniq)
+        pos = np.vstack(new_pos_parts).astype(np.float32)
+        nrm = np.vstack(new_nrm_parts).astype(np.float32)
+        uvs = np.vstack(new_uv_parts).astype(np.float32)
+        tris = np.vstack(new_tri_parts).astype(np.uint32)
+        cols = np.vstack(new_col_parts).astype(np.float32) if new_col_parts else None
     else:
         uvs = np.clip(uvs, 0.0, 1.0).astype(np.float32)
 
-    nrm = np.vstack(all_nrm).astype(np.float32)
     nlens = np.linalg.norm(nrm, axis=1)
     if float(np.min(nlens)) < 0.5:
         nrm = _compute_smooth_normals(pos, tris)
@@ -844,7 +919,7 @@ def prepare_neural_full_glb(
         nrm = (nrm / np.maximum(nlens[:, None], 1e-8)).astype(np.float32)
 
     tan = _compute_tangents(pos, nrm, uvs, tris)
-    png_bytes, dom_rgb = _bake_vertex_colors_png(uvs, cols, fallback_rgb=fallback_rgb, size=bake_size)
+    png_bytes, dom_rgb = _bake_vertex_colors_png(uvs, cols, fallback_rgb=fallback_rgb, size=bake_size, tris=tris)
     flat_idx = tris.reshape(-1).astype(np.uint32)
 
     buf = bytearray()

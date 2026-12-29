@@ -7060,6 +7060,8 @@ def scaffold_new_recipe(
                             raw_gen_glb,
                             full_p,
                             fallback_rgb=(float(fb_rgb[0]), float(fb_rgb[1]), float(fb_rgb[2])),
+                            bake_size=768,
+                            source_backend=str(gen_res.backend_used or ""),
                         )
                     except Exception as _prep_exc:  # noqa: BLE001
                         shutil.copy2(raw_gen_glb, full_p)

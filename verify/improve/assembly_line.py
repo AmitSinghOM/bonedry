@@ -902,6 +902,7 @@ def _repair_station_ant_mistakes(
     *,
     name: str,
     archetype: str,
+    brief: str = "",
 ) -> None:
     """Deterministically fix common small-model mistakes inside a single station before critic check."""
     _filter_station_foreign_parts(station, bp, archetype=archetype)
@@ -1415,6 +1416,22 @@ def _repair_station_ant_mistakes(
                     sz = pb[0][1][2] - pb[0][0][2]
                     if sz > 1.35 * max(sx, sy, 0.15) and sz > 0.55:
                         p["rot"] = [0.0, 90.0, 0.0]
+                rot_v = [bs._as_float(v, 0.0) for v in (p.get("rot") or [0.0, 0.0, 0.0])[:3]]
+                if (
+                    bs._is_sports_car_subject(name, brief)
+                    and 70.0 <= abs(rot_v[1]) <= 110.0
+                    and abs(rot_v[0]) < 25.0
+                    and isinstance(p.get("stations"), list)
+                ):
+                    sts = [st for st in p["stations"] if isinstance(st, dict)]
+                    max_rx = max((abs(bs._as_float(st.get("rx"), 0.0)) for st in sts), default=0.0)
+                    max_ry = max((abs(bs._as_float(st.get("ry"), 0.0)) for st in sts), default=0.0)
+                    if max_rx > max_ry + 0.10 and max_rx > 0.38:
+                        for st in sts:
+                            st["rx"], st["ry"] = st.get("ry"), st.get("rx")
+                    for st in sts:
+                        if abs(bs._as_float(st.get("rx"), 0.0)) > 0.42:
+                            st["rx"] = round(0.38 if bs._as_float(st.get("rx"), 0.0) >= 0.0 else -0.38, 4)
 
     # 9. Universal intra-station snap for cohesive single-cluster stations (architecture, props, vehicle chassis/cabin, quadruped head/torso)
     if sid in (
@@ -1461,7 +1478,7 @@ def _validate_station_blueprint(
     _ground_station = bs._as_float(_tz[0], 0.0) <= 0.05
     norm = bs.normalize_blueprint_dict(raw_bp, name=name, archetype=archetype, ground_to_floor=_ground_station)
     _filter_station_foreign_parts(station, norm, archetype=archetype)
-    _repair_station_ant_mistakes(station, norm, name=name, archetype=archetype)
+    _repair_station_ant_mistakes(station, norm, name=name, archetype=archetype, brief=brief)
     norm = bs.normalize_blueprint_dict(norm, name=name, archetype=archetype, ground_to_floor=_ground_station)
     parts = [p for p in (norm.get("parts") or []) if isinstance(p, dict)]
     if not parts:

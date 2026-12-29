@@ -391,7 +391,7 @@ def _run_local_neural_runner(
                     "--device", "cpu" if device == "cpu" else "cuda:0",
                 ]
                 if device == "cpu":
-                    cmd += ["--chunk-size", "4096", "--mc-resolution", "192"]
+                    cmd += ["--chunk-size", "4096", "--mc-resolution", "240"]
             else:
                 cmd += ["--device", device, "--out", str(out_glb)]
                 if reference_image is not None:

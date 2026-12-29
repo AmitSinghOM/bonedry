@@ -3188,6 +3188,124 @@ def test_reference_sheet_renders_three_panel_strip_with_slate_matte() -> None:
         center_px = sheet.getpixel((210, 224))
         assert center_px[:3] == (200, 180, 160), center_px
 
+
+
+def test_triposr_orientation_split_hemisphere_uv_and_outward_winding() -> None:
+    """Verify source_backend='triposr' rotates Z-up/-X-front -> +Y-up/+X-front, splits front/back UVs, and flips inward winding."""
+    try:
+        import numpy as np
+    except Exception:
+        return
+    import hybrid_front as hf
+
+    # Raw TripoSR box: front face at x_raw = -0.3 (tall along z_raw in [-0.2..+0.6]), inverted winding
+    pos = np.array([
+        [-0.3, -0.2, -0.2],  # 0 front bottom-left
+        [-0.3,  0.2, -0.2],  # 1 front bottom-right
+        [-0.3,  0.2,  0.6],  # 2 front top-right
+        [-0.3, -0.2,  0.6],  # 3 front top-left
+        [ 0.3, -0.2, -0.2],  # 4 back bottom-left
+        [ 0.3,  0.2, -0.2],  # 5 back bottom-right
+        [ 0.3,  0.2,  0.6],  # 6 back top-right
+        [ 0.3, -0.2,  0.6],  # 7 back top-left
+    ], dtype=np.float32)
+    # Bright peach on front (-0.3), dark charcoal on back (+0.3)
+    col = np.array([[0.95, 0.78, 0.65]] * 4 + [[0.10, 0.10, 0.12]] * 4, dtype=np.float32)
+    # Inward-wound box faces (reversed winding so signed volume is negative)
+    idx = np.array([
+        0, 2, 1, 0, 3, 2,  # front (-X_raw)
+        4, 5, 6, 4, 6, 7,  # back (+X_raw)
+        0, 1, 5, 0, 5, 4,  # bottom (-Z_raw)
+        3, 7, 6, 3, 6, 2,  # top (+Z_raw)
+        0, 4, 7, 0, 7, 3,  # left (-Y_raw)
+        1, 2, 6, 1, 6, 5,  # right (+Y_raw)
+    ], dtype=np.uint32)
+
+    buf = bytearray()
+    bvs: list[dict] = []
+    accs: list[dict] = []
+
+    def _add(arr, atype, ctype, minmax=False):
+        while len(buf) % 4:
+            buf.extend(b"\x00")
+        raw = np.ascontiguousarray(arr).tobytes()
+        off = len(buf)
+        buf.extend(raw)
+        bv_i = len(bvs)
+        bvs.append({"buffer": 0, "byteOffset": off, "byteLength": len(raw)})
+        acc = {"bufferView": bv_i, "componentType": ctype, "count": int(arr.shape[0]), "type": atype}
+        if minmax:
+            acc["min"] = [float(x) for x in arr.min(axis=0)]
+            acc["max"] = [float(x) for x in arr.max(axis=0)]
+        accs.append(acc)
+        return len(accs) - 1
+
+    p_i = _add(pos, "VEC3", 5126, minmax=True)
+    c_i = _add(col, "VEC3", 5126)
+    idx_i = _add(idx, "SCALAR", 5125)
+    raw_gltf = {
+        "asset": {"version": "2.0"},
+        "scene": 0,
+        "scenes": [{"nodes": [0]}],
+        "nodes": [{"mesh": 0}],
+        "meshes": [{"primitives": [{"attributes": {"POSITION": p_i, "COLOR_0": c_i}, "indices": idx_i}]}],
+        "accessors": accs,
+        "bufferViews": bvs,
+        "buffers": [{"byteLength": len(buf)}],
+    }
+
+    with tempfile.TemporaryDirectory(prefix="triposr_fix_") as td:
+        tmp = Path(td)
+        raw_p = tmp / "raw_tri.glb"
+        out_p = tmp / "out_tri.glb"
+        hf.write_glb_raw(raw_p, raw_gltf, buf)
+        rep = hf.prepare_neural_full_glb(raw_p, out_p, source_backend="triposr")
+        assert rep["status"] == "ok", rep
+        out_gltf, out_bin, _ = hf.load_glb_raw(out_p)
+        prim = out_gltf["meshes"][0]["primitives"][0]
+        out_pos = hf._read_accessor(out_gltf, out_bin, prim["attributes"]["POSITION"])
+        out_uv = hf._read_accessor(out_gltf, out_bin, prim["attributes"]["TEXCOORD_0"])
+        out_idx = hf._read_accessor(out_gltf, out_bin, prim["indices"]).reshape((-1, 3))
+        # Upright height (+Y): was z_raw span 0.8 (vs y_raw span 0.4) -> Y span must be 2x Z span
+        span = out_pos.max(axis=0) - out_pos.min(axis=0)
+        assert span[1] > span[2] * 1.5, f"expected upright Y span > Z span, got {span}"
+        # Positive outward signed volume
+        v0, v1, v2 = out_pos[out_idx[:, 0]], out_pos[out_idx[:, 1]], out_pos[out_idx[:, 2]]
+        sv = float(np.sum(np.einsum("ij,ij->i", v0, np.cross(v1, v2))))
+        assert sv > 0.0, f"expected positive outward volume, got {sv}"
+        # Front (+X > 0) and Back (+X < 0) triangles sit in disjoint UV halves (never overlapping)
+        tri_cx = (out_pos[out_idx[:, 0], 0] + out_pos[out_idx[:, 1], 0] + out_pos[out_idx[:, 2], 0]) / 3.0
+        f_uvs = out_uv[out_idx[tri_cx >= 0.0].reshape(-1)]
+        b_uvs = out_uv[out_idx[tri_cx < 0.0].reshape(-1)]
+        assert float(f_uvs[:, 0].max()) <= 0.49, f"front UVs leaked past 0.48: {f_uvs[:, 0].max()}"
+        assert float(b_uvs[:, 0].min()) >= 0.51, f"back UVs leaked below 0.52: {b_uvs[:, 0].min()}"
+
+
+def test_assembly_line_swaps_inverted_supercar_rx_ry() -> None:
+    """Verify _repair_station_ant_mistakes swaps rx/ry when a supercar loft with rot=[0,90,0] has rx > ry."""
+    import assembly_line as al
+
+    station = {"id": "main_body_and_hood", "target_z": [0.14, 0.78]}
+    bp = {
+        "asset": {"name": "lamborghini", "scale": 1.0},
+        "materials": {"paint": {"preset": "ceramic_gloss", "rgb": [0.75, 0.76, 0.78]}},
+        "parts": [{
+            "name": "hood_panel",
+            "primitive": "loft",
+            "at": [0.8, 0.0, 0.45],
+            "rot": [0.0, 90.0, 0.0],
+            "material": "paint",
+            "stations": [
+                {"z": -0.6, "rx": 0.75, "ry": 0.16},
+                {"z":  0.6, "rx": 0.72, "ry": 0.12},
+            ],
+        }],
+    }
+    al._repair_station_ant_mistakes(station, bp, name="Lamborghini", archetype="vehicle", brief="low-slung supercar")
+    st0 = bp["parts"][0]["stations"][0]
+    assert st0["rx"] <= 0.38 and st0["ry"] >= 0.70, f"expected rx/ry swap, got {bp['parts'][0]['stations']}"
+
+
 if __name__ == "__main__":
     tests = [
         test_stage2_prompt_is_archetype_aware_without_fixed_asset_quotas,
@@ -3232,6 +3350,8 @@ if __name__ == "__main__":
         test_neural_full_glb_preserved_and_five_stage_fast_path,
         test_prepare_neural_full_glb_grounds_and_bakes_pbr_texture,
         test_reference_sheet_renders_three_panel_strip_with_slate_matte,
+        test_triposr_orientation_split_hemisphere_uv_and_outward_winding,
+        test_assembly_line_swaps_inverted_supercar_rx_ry,
     ]
     for test in tests:
         test()
