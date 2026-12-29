@@ -3761,7 +3761,14 @@ def test_five_stage_asset_creation_and_skill_learning(tmp: Path) -> None:
             return json.dumps(mesh_bp)
 
     fake_png = tmp / "fake_turnaround.png"
-    fake_png.write_bytes(bytes([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]) + bytes(64))
+    import struct, zlib
+    def _ck(tag, data):
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+    _ihdr = struct.pack(">IIBBBBB", 1, 1, 8, 6, 0, 0, 0)
+    _row = bytes([0]) + bytes([130, 125, 115, 255])
+    _idat = zlib.compress(_row)
+    _sig = bytes([137, 80, 78, 71, 13, 10, 26, 10])
+    fake_png.write_bytes(_sig + _ck(b"IHDR", _ihdr) + _ck(b"IDAT", _idat) + _ck(b"IEND", b""))
     judge_calls = {"skel": 0, "final": 0}
     fake_judge = prov.Provider(id="fake_vl", kind="openai", base_url="https://integrate.api.nvidia.com/v1", model="fake-vl")
 
