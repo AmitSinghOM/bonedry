@@ -309,6 +309,8 @@ def _run_local_neural_runner(
     out_glb: Path,
     reference_image: Path | None,
     device: str,
+    mc_resolution: int | None = None,
+    foreground_ratio: float | None = None,
 ) -> tuple[bool, str]:
     """Invoke a locally installed open-weight 3D CLI/runner script."""
     out_glb = Path(out_glb).resolve()
@@ -385,6 +387,7 @@ def _run_local_neural_runner(
             cmd = [py_exe, str(script)]
             if backend == "triposr" and reference_image is not None:
                 fast_runner = ROOT / "scripts" / "runners" / "triposr_fast.py"
+                eff_mc = int(mc_resolution) if (mc_resolution and int(mc_resolution) > 0) else (256 if device == "cpu" else 320)
                 if fast_runner.is_file() and (Path(repo_dir) / "tsr").is_dir():
                     cmd = [
                         py_exe, str(fast_runner),
@@ -392,8 +395,10 @@ def _run_local_neural_runner(
                         "--image", str(reference_image),
                         "--output-dir", str(out_glb.parent),
                         "--device", "cpu" if device == "cpu" else "cuda:0",
-                        "--mc-resolution", "256" if device == "cpu" else "320",
+                        "--mc-resolution", str(eff_mc),
                     ]
+                    if foreground_ratio is not None and 0.4 <= float(foreground_ratio) <= 0.98:
+                        cmd += ["--foreground-ratio", f"{float(foreground_ratio):.2f}"]
                 else:
                     cmd += [
                         str(reference_image),
@@ -402,7 +407,7 @@ def _run_local_neural_runner(
                         "--device", "cpu" if device == "cpu" else "cuda:0",
                     ]
                     if device == "cpu":
-                        cmd += ["--chunk-size", "16384", "--mc-resolution", "256"]
+                        cmd += ["--chunk-size", "16384", "--mc-resolution", str(eff_mc)]
             else:
                 cmd += ["--device", device, "--out", str(out_glb)]
                 if reference_image is not None:
@@ -504,6 +509,9 @@ def generate_local_mesh(
     profile: ComputeProfile | None = None,
     strict_backend: bool = False,
     crisp_contract: bool = True,
+    mc_resolution: int | None = None,
+    foreground_ratio: float | None = None,
+    skip_retopo: bool = False,
 ) -> Gen3DResult:
     """Route 3D mesh creation across local GPU open-weight models or local CPU Blender/BoneDry."""
     t0 = time.monotonic()
@@ -541,11 +549,13 @@ def generate_local_mesh(
                 out_glb=out_glb,
                 reference_image=ref_path,
                 device=prof.device,
+                mc_resolution=mc_resolution,
+                foreground_ratio=foreground_ratio,
             )
             notes.append(f"{backend}: {msg}")
             if ok:
                 retopo_applied = False
-                if poly_budget:
+                if poly_budget and not skip_retopo:
                     target_tris = parse_tri_budget(poly_budget)
                     retopo_out = out_glb.with_name(f"{out_glb.stem}.retopo.glb")
                     rok, rmsg = run_local_retopology(out_glb, retopo_out, target_tris=target_tris, device=prof.device)

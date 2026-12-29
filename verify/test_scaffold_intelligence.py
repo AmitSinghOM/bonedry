@@ -2985,7 +2985,7 @@ def test_neural_full_glb_preserved_and_five_stage_fast_path() -> None:
             assert slog.get("neural_full_asset", {}).get("status") == "ok", slog
             assert comp.get("repairs_run") == [], comp
 
-            # Part C: _run_five_stage_scaffold caps generations to 1 when neural_full_mode fails threshold
+            # Part C: _run_five_stage_scaffold runs neural refinement retries (1 + max_generation_retries) when failing threshold
             comp_calls["n"] = 0
             err_caught: bs.ScaffoldQualityError | None = None
             try:
@@ -3009,8 +3009,8 @@ def test_neural_full_glb_preserved_and_five_stage_fast_path() -> None:
             except bs.ScaffoldQualityError as exc:
                 err_caught = exc
             assert err_caught is not None, "expected ScaffoldQualityError"
-            assert comp_calls["n"] == 1, f"expected 1 neural generation attempt, got {comp_calls['n']}"
-            assert len(err_caught.report.get("generations") or []) == 1, err_caught.report
+            assert comp_calls["n"] == 3, f"expected 3 neural generation attempts, got {comp_calls['n']}"
+            assert len(err_caught.report.get("generations") or []) == 3, err_caught.report
         finally:
             bs.plan_asset_skeleton = orig_plan
             bs.compare_final_against_spec = orig_comp
@@ -3271,6 +3271,118 @@ def test_assembly_line_swaps_inverted_supercar_rx_ry() -> None:
     assert st0["rx"] <= 0.38 and st0["ry"] >= 0.70, f"expected rx/ry swap, got {bp['parts'][0]['stations']}"
 
 
+
+
+def test_triposr_native_pos_x_front_preserved_and_smart_uv_overridden() -> None:
+    """Verify native TripoSR +X front is preserved (not flipped to -X), Smart-UVs are replaced, and ref alignment works."""
+    try:
+        import numpy as np
+        from PIL import Image
+    except Exception:
+        return
+    import hybrid_front as hf
+
+    # Native TripoSR: bright sculpted front at +X_raw (+0.3), dark back at -X_raw (-0.3), plus fragmented UVs [0..1]
+    pos = np.array([
+        [ 0.3, -0.2, -0.2],  # 0 front (+X_raw)
+        [ 0.3,  0.2, -0.2],  # 1
+        [ 0.3,  0.2,  0.6],  # 2
+        [ 0.3, -0.2,  0.6],  # 3
+        [-0.3, -0.2, -0.2],  # 4 back (-X_raw)
+        [-0.3,  0.2, -0.2],  # 5
+        [-0.3,  0.2,  0.6],  # 6
+        [-0.3, -0.2,  0.6],  # 7
+    ], dtype=np.float32)
+    col = np.array([[0.85, 0.85, 0.85]] * 4 + [[0.10, 0.10, 0.12]] * 4, dtype=np.float32)
+    frag_uv = np.array([
+        [0.05, 0.05], [0.95, 0.10], [0.90, 0.92], [0.10, 0.88],
+        [0.12, 0.15], [0.85, 0.20], [0.80, 0.85], [0.15, 0.82],
+    ], dtype=np.float32)
+    idx = np.array([
+        0, 1, 2, 0, 2, 3,  # +X_raw
+        4, 6, 5, 4, 7, 6,  # -X_raw
+        0, 4, 5, 0, 5, 1,  # -Z_raw
+        3, 2, 6, 3, 6, 7,  # +Z_raw
+        0, 3, 7, 0, 7, 4,  # -Y_raw
+        1, 5, 6, 1, 6, 2,  # +Y_raw
+    ], dtype=np.uint32)
+
+    buf = bytearray()
+    bvs: list[dict] = []
+    accs: list[dict] = []
+
+    def _add(arr, atype, ctype, minmax=False):
+        while len(buf) % 4:
+            buf.extend(b"\x00")
+        raw = np.ascontiguousarray(arr).tobytes()
+        off = len(buf)
+        buf.extend(raw)
+        bv_i = len(bvs)
+        bvs.append({"buffer": 0, "byteOffset": off, "byteLength": len(raw)})
+        acc = {"bufferView": bv_i, "componentType": ctype, "count": int(arr.shape[0]), "type": atype}
+        if minmax:
+            acc["min"] = [float(x) for x in arr.min(axis=0)]
+            acc["max"] = [float(x) for x in arr.max(axis=0)]
+        accs.append(acc)
+        return len(accs) - 1
+
+    p_i = _add(pos, "VEC3", 5126, minmax=True)
+    u_i = _add(frag_uv, "VEC2", 5126)
+    c_i = _add(col, "VEC3", 5126)
+    idx_i = _add(idx, "SCALAR", 5125)
+    raw_gltf = {
+        "asset": {"version": "2.0"},
+        "scene": 0,
+        "scenes": [{"nodes": [0]}],
+        "nodes": [{"mesh": 0}],
+        "meshes": [{"primitives": [{"attributes": {"POSITION": p_i, "TEXCOORD_0": u_i, "COLOR_0": c_i}, "indices": idx_i}]}],
+        "accessors": accs,
+        "bufferViews": bvs,
+        "buffers": [{"byteLength": len(buf)}],
+    }
+
+    with tempfile.TemporaryDirectory(prefix="tsr_posx_") as td:
+        tmp = Path(td)
+        raw_p = tmp / "raw_tri_posx.glb"
+        out_p = tmp / "out_tri_posx.glb"
+        ref_p = tmp / "ref.png"
+        # Reference image: light stone subject centered on white studio background
+        im = Image.new("RGB", (96, 96), (245, 245, 245))
+        for yy in range(18, 80):
+            for xx in range(28, 68):
+                im.putpixel((xx, yy), (185, 185, 185))
+        im.save(ref_p)
+        hf.write_glb_raw(raw_p, raw_gltf, buf)
+        rep = hf.prepare_neural_full_glb(raw_p, out_p, source_backend="triposr", ref_image=ref_p)
+        assert rep["status"] == "ok", rep
+        assert rep["aligned_yaw_deg"] == 0, f"expected +X front preserved without yaw flip, got {rep}"
+        out_gltf, out_bin, _ = hf.load_glb_raw(out_p)
+        prim = out_gltf["meshes"][0]["primitives"][0]
+        out_pos = hf._read_accessor(out_gltf, out_bin, prim["attributes"]["POSITION"])
+        out_uv = hf._read_accessor(out_gltf, out_bin, prim["attributes"]["TEXCOORD_0"])
+        out_idx = hf._read_accessor(out_gltf, out_bin, prim["indices"]).reshape((-1, 3))
+        tri_cx = (out_pos[out_idx[:, 0], 0] + out_pos[out_idx[:, 1], 0] + out_pos[out_idx[:, 2], 0]) / 3.0
+        f_uvs = out_uv[out_idx[tri_cx >= 0.0].reshape(-1)]
+        b_uvs = out_uv[out_idx[tri_cx < 0.0].reshape(-1)]
+        assert float(f_uvs[:, 0].max()) <= 0.49, f"fragmented Smart-UV leaked into front atlas: {f_uvs[:, 0].max()}"
+        assert float(b_uvs[:, 0].min()) >= 0.51, f"fragmented Smart-UV leaked into back atlas: {b_uvs[:, 0].min()}"
+
+
+def test_neural_full_high_budget_and_retry_forwarding() -> None:
+    """Verify neural full sculpts preserve high tri budget (85k+) and expose mc_resolution/foreground_ratio on retries."""
+    import inspect
+    import local_gen3d
+
+    sig = inspect.signature(local_gen3d.generate_local_mesh)
+    assert "mc_resolution" in sig.parameters
+    assert "foreground_ratio" in sig.parameters
+    assert "skip_retopo" in sig.parameters
+    bs_src = (Path(__file__).resolve().parent / "improve" / "blueprint_scaffold.py").read_text(encoding="utf-8")
+    assert "max(int(tri_budget or 8000), 85000)" in bs_src
+    assert "total_generations = 1 if _use_neural_full" not in bs_src
+    assert "retry_mc = 304" in bs_src
+
+
 if __name__ == "__main__":
     tests = [
         test_stage2_prompt_is_archetype_aware_without_fixed_asset_quotas,
@@ -3318,6 +3430,8 @@ if __name__ == "__main__":
         test_triposr_orientation_split_hemisphere_uv_and_outward_winding,
         test_assembly_line_swaps_inverted_supercar_rx_ry,
         test_triposr_fast_runner_cli_and_chunk_size,
+        test_triposr_native_pos_x_front_preserved_and_smart_uv_overridden,
+        test_neural_full_high_budget_and_retry_forwarding,
     ]
     for test in tests:
         test()

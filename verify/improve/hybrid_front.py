@@ -285,9 +285,9 @@ def _try_rust_polish_glb(raw_p: Path) -> tuple[dict[str, Any], bytes, bool] | No
                     "--out",
                     str(out_p),
                     "--taubin-passes",
-                    "3",
+                    "2",
                     "--sharpen",
-                    "0.22",
+                    "0.18",
                     "--crease-deg",
                     "45",
                 ],
@@ -846,16 +846,172 @@ def _transform_gltf_yup_positions(
     return gltf, mut, [round(float(x), 4) for x in all_out.min(axis=0)], [round(float(x), 4) for x in all_out.max(axis=0)]
 
 
+def _load_reference_fg_luma(ref_path: Path, size: int = 48) -> tuple[np.ndarray, np.ndarray, float] | None:
+    """Load `ref_path` into a `(size, size)` foreground mask, luma grid [0..1], and median fg luma."""
+    try:
+        from PIL import Image  # type: ignore[import-not-found]
+
+        with Image.open(ref_path) as im:
+            im = im.convert("RGBA")
+            arr = np.asarray(im.resize((size, size), Image.Resampling.BILINEAR), dtype=np.float32) / 255.0
+        rgb = arr[:, :, :3]
+        alpha = arr[:, :, 3]
+        luma = (0.299 * rgb[:, :, 0] + 0.587 * rgb[:, :, 1] + 0.114 * rgb[:, :, 2]).astype(np.float32)
+        if float(alpha.min()) < 0.90:
+            fg = alpha >= 0.35
+        else:
+            border = np.concatenate([luma[0, :], luma[-1, :], luma[:, 0], luma[:, -1]])
+            bg = float(np.median(border))
+            dist = np.abs(luma - bg) + np.max(np.abs(rgb - float(np.median(border))), axis=2) * 0.35
+            fg = dist > 0.085
+            if int(np.sum(fg)) < 16:
+                fg = np.abs(luma - bg) > 0.04
+        if int(np.sum(fg)) < 8:
+            return None
+        return fg, luma, float(np.median(luma[fg]))
+    except Exception:
+        return None
+
+
+def _auto_align_yup_front_yaw(
+    pos: np.ndarray,
+    nrm: np.ndarray,
+    cols: np.ndarray | None,
+    *,
+    ref_image: Path | None = None,
+    is_triposr_raw: bool = False,
+) -> tuple[np.ndarray, np.ndarray, int]:
+    """Select the cardinal Y-rotation (0/90/180/270 deg, det=+1) whose +X view best matches `ref_image` / lit front."""
+    if cols is None or len(pos) == 0:
+        return pos, nrm, 0
+    lums = (0.299 * cols[:, 0] + 0.587 * cols[:, 1] + 0.114 * cols[:, 2]).astype(np.float32)
+    ref_info = _load_reference_fg_luma(ref_image) if (ref_image is not None and ref_image.is_file()) else None
+
+    def _rot_y(arr: np.ndarray, deg: int) -> np.ndarray:
+        if deg == 0 or len(arr) == 0:
+            return arr
+        out = np.empty_like(arr)
+        if deg == 90:
+            out[:, 0] = arr[:, 2]
+            out[:, 1] = arr[:, 1]
+            out[:, 2] = -arr[:, 0]
+        elif deg == 180:
+            out[:, 0] = -arr[:, 0]
+            out[:, 1] = arr[:, 1]
+            out[:, 2] = -arr[:, 2]
+        else:  # 270
+            out[:, 0] = -arr[:, 2]
+            out[:, 1] = arr[:, 1]
+            out[:, 2] = arr[:, 0]
+        return out
+
+    # Step through candidate Y-rotations; for no-reference TripoSR, allow 180 deg flip if -X is significantly brighter
+    cands = (0, 90, 180, 270) if ref_info is not None else ((0, 180) if is_triposr_raw else (0,))
+    if ref_info is None:
+        if len(cands) == 1:
+            return pos, nrm, 0
+        span_x = max(1e-4, float(pos[:, 0].max() - pos[:, 0].min()))
+        mid_x = 0.5 * float(pos[:, 0].min() + pos[:, 0].max())
+        pos_m = pos[:, 0] > (mid_x + 0.12 * span_x)
+        neg_m = pos[:, 0] < (mid_x - 0.12 * span_x)
+        if np.any(pos_m) and np.any(neg_m):
+            lp = float(np.mean(lums[pos_m]))
+            ln = float(np.mean(lums[neg_m]))
+            if ln - lp > 0.08:
+                return _rot_y(pos, 180), _rot_y(nrm, 180), 180
+        return pos, nrm, 0
+
+    ref_fg, ref_luma, _ = ref_info
+    N = ref_fg.shape[0]
+    rys, rxs = np.where(ref_fg)
+    rx0, rx1 = int(rxs.min()), int(rxs.max())
+    ry0, ry1 = int(rys.min()), int(rys.max())
+    rw = max(1, rx1 - rx0)
+    rh = max(1, ry1 - ry0)
+
+    best_deg = 0
+    best_score = -1e9
+    zero_score = -1e9
+    for deg in cands:
+        rp = _rot_y(pos, deg)
+        span_x = max(1e-4, float(rp[:, 0].max() - rp[:, 0].min()))
+        mid_x = 0.5 * float(rp[:, 0].min() + rp[:, 0].max())
+        f_mask = rp[:, 0] > (mid_x + 0.10 * span_x)
+        b_mask = rp[:, 0] < (mid_x - 0.10 * span_x)
+        lum_adv = (float(np.mean(lums[f_mask])) - float(np.mean(lums[b_mask]))) if (np.any(f_mask) and np.any(b_mask)) else 0.0
+
+        # Orthographic +X view: screen_right = -Z, screen_up = +Y
+        u = -rp[:, 2]
+        v = rp[:, 1]
+        umin, umax = float(u.min()), float(u.max())
+        vmin, vmax = float(v.min()), float(v.max())
+        ix = np.clip(((u - umin) / max(1e-6, umax - umin) * rw + rx0).astype(np.int32), 0, N - 1)
+        iy = np.clip(((vmax - v) / max(1e-6, vmax - vmin) * rh + ry0).astype(np.int32), 0, N - 1)
+        zbuf = np.full((N, N), -1e9, dtype=np.float32)
+        lbuf = np.full((N, N), -1.0, dtype=np.float32)
+        # Depth sort ascending so frontmost (+X max) wins vectorized assignment
+        order = np.argsort(rp[:, 0], kind="mergesort")
+        oi = order
+        zbuf[iy[oi], ix[oi]] = rp[oi, 0]
+        lbuf[iy[oi], ix[oi]] = lums[oi]
+        mf = lbuf >= 0.0
+        inter = int(np.sum(mf & ref_fg))
+        union = int(np.sum(mf | ref_fg))
+        iou = inter / max(1, union)
+        corr = 0.0
+        if inter >= 16:
+            mr = ref_luma[mf & ref_fg]
+            mm = lbuf[mf & ref_fg]
+            mr_c = mr - float(np.mean(mr))
+            mm_c = mm - float(np.mean(mm))
+            denom = float(np.sqrt(np.sum(mr_c * mr_c) * np.sum(mm_c * mm_c)))
+            if denom > 1e-6:
+                corr = float(np.sum(mr_c * mm_c)) / denom
+        sc = 0.55 * iou + 0.30 * max(0.0, corr) + 0.35 * lum_adv
+        if deg == 0:
+            zero_score = sc
+        if sc > best_score:
+            best_score = sc
+            best_deg = deg
+
+    if best_deg != 0 and (best_score - zero_score) <= 0.04:
+        best_deg = 0
+    return _rot_y(pos, best_deg), _rot_y(nrm, best_deg), best_deg
+
+
+def _calibrate_vertex_luma_to_ref(
+    pos: np.ndarray,
+    cols: np.ndarray | None,
+    ref_image: Path | None,
+) -> np.ndarray | None:
+    """Gently lift baked front vertex colors when single-view reconstruction is markedly darker than `ref_image`."""
+    if cols is None or len(cols) == 0 or ref_image is None or not ref_image.is_file():
+        return cols
+    ref_info = _load_reference_fg_luma(ref_image)
+    if ref_info is None:
+        return cols
+    _, _, ref_med = ref_info
+    front_m = pos[:, 0] >= 0.0
+    sample = cols[front_m] if np.any(front_m) else cols
+    lums = 0.299 * sample[:, 0] + 0.587 * sample[:, 1] + 0.114 * sample[:, 2]
+    mesh_med = float(np.median(lums))
+    if mesh_med <= 1e-4 or (ref_med - mesh_med) <= 0.08:
+        return cols
+    gain = min(1.38, max(1.0, ref_med / mesh_med))
+    return np.clip(cols * gain, 0.02, 0.96).astype(np.float32)
+
+
 def prepare_neural_full_glb(
     raw_glb: Path | str,
     out_glb: Path | str,
     *,
     fallback_rgb: tuple[float, float, float] = (0.68, 0.64, 0.60),
-    bake_size: int = 512,
+    bake_size: int = 1024,
     min_height: float = 0.65,
     max_height: float = 2.4,
     source_backend: str = "",
     polish: bool = True,
+    ref_image: Path | str | None = None,
 ) -> dict[str, Any]:
     """Normalize a full neural GLB (TripoSR/Hunyuan3D/TRELLIS.2): ground Y=0, keep +X front, bake COLOR_0 -> PBR PNG."""
     raw_p = Path(raw_glb)
@@ -905,12 +1061,13 @@ def prepare_neural_full_glb(
                 continue
             pos_y = _read_accessor(gltf, bin_bytes, int(attrs["POSITION"])).astype(np.float32)
             if is_triposr_raw:
-                # TripoSR run.py exports canonical Z-up (-X faces camera); match to_gradio_3d_orientation + AgentRig +X front:
-                # (x_raw, y_raw, z_raw) -> (-x_raw, +z_raw, +y_raw) [det = +1 proper rotation].
+                # TripoSR extract_mesh GLB has canonical Z-up with +X facing the input camera (+Y screen-right).
+                # Proper rotation (det = +1) into glTF Y-up (+X front, +Y up, -Z screen-right):
+                # (x_raw, y_raw, z_raw) -> (+x_raw, +z_raw, -y_raw).
                 pos_rot = np.empty_like(pos_y)
-                pos_rot[:, 0] = -pos_y[:, 0]
+                pos_rot[:, 0] = pos_y[:, 0]
                 pos_rot[:, 1] = pos_y[:, 2]
-                pos_rot[:, 2] = pos_y[:, 1]
+                pos_rot[:, 2] = -pos_y[:, 1]
                 pos_y = pos_rot
             n = len(pos_y)
             if n == 0:
@@ -974,6 +1131,17 @@ def prepare_neural_full_glb(
     pos[:, 1] = (pos[:, 1] - y_min) * scale
     pos[:, 2] = (pos[:, 2] - cz) * scale
 
+    ref_p = Path(ref_image) if ref_image else None
+    pos, nrm, aligned_yaw_deg = _auto_align_yup_front_yaw(
+        pos, nrm, cols, ref_image=ref_p, is_triposr_raw=is_triposr_raw,
+    )
+    if aligned_yaw_deg != 0:
+        # Re-center X/Z cleanly after cardinal yaw rotation
+        lo2, hi2 = pos.min(axis=0), pos.max(axis=0)
+        pos[:, 0] -= float(0.5 * (lo2[0] + hi2[0]))
+        pos[:, 2] -= float(0.5 * (lo2[2] + hi2[2]))
+    cols = _calibrate_vertex_luma_to_ref(pos, cols, ref_p)
+
     # Ensure outward triangle winding (protects against skimage vs torchmcubes sign conventions).
     v0 = pos[tris[:, 0]]
     v1 = pos[tris[:, 1]]
@@ -983,9 +1151,9 @@ def prepare_neural_full_glb(
         tris = tris[:, [0, 2, 1]]
         nrm = np.zeros_like(pos)
 
-    # Synthesize non-overlapping Front/Back Split-Hemisphere UVs when TEXCOORD_0 is missing
-    # so back-of-head vertex colors NEVER smear across front facial details.
-    if float(uvs.min()) < 0.0 or float(uvs.max() - uvs.min()) < 0.05:
+    # Always synthesize non-overlapping Front/Back Split-Hemisphere UVs when baking COLOR_0
+    # (or when TEXCOORD_0 is missing) so fragmented Blender Smart-UV charts NEVER smear back colors across the face.
+    if has_any_col or float(uvs.min()) < 0.0 or float(uvs.max() - uvs.min()) < 0.05:
         tri_cx = (pos[tris[:, 0], 0] + pos[tris[:, 1], 0] + pos[tris[:, 2], 0]) / 3.0
         front_mask = tri_cx >= 0.0
         front_tris = tris[front_mask]
@@ -1034,7 +1202,7 @@ def prepare_neural_full_glb(
     tan = _compute_tangents(pos, nrm, uvs, tris)
     alb_rgb, dom_rgb = _bake_vertex_colors_rgb(uvs, cols, fallback_rgb=fallback_rgb, size=bake_size, tris=tris)
     png_bytes = _encode_rgb_png(np.clip(alb_rgb * 255.0, 0, 255).astype(np.uint8))
-    nrm_png_bytes = _bake_sobel_normal_png(alb_rgb, strength=2.0)
+    nrm_png_bytes = _bake_sobel_normal_png(alb_rgb, strength=2.4)
     flat_idx = tris.reshape(-1).astype(np.uint32)
 
     buf = bytearray()
@@ -1094,10 +1262,10 @@ def prepare_neural_full_glb(
             "pbrMetallicRoughness": {
                 "baseColorFactor": [1.0, 1.0, 1.0, 1.0],
                 "baseColorTexture": {"index": 0},
-                "metallicFactor": 0.04,
-                "roughnessFactor": 0.54,
+                "metallicFactor": 0.03,
+                "roughnessFactor": 0.58,
             },
-            "normalTexture": {"index": 1, "scale": 0.85},
+            "normalTexture": {"index": 1, "scale": 0.90},
         }],
         "samplers": [{"magFilter": 9729, "minFilter": 9987, "wrapS": 33071, "wrapT": 33071}],
         "images": [
@@ -1125,5 +1293,6 @@ def prepare_neural_full_glb(
         "images": 2,
         "normal_texture": True,
         "polished_by_kit": polished_by_kit,
+        "aligned_yaw_deg": aligned_yaw_deg,
         "bounds_yup": {"min": nmin, "max": nmax},
     }
