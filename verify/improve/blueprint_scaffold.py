@@ -8867,10 +8867,15 @@ def _run_five_stage_scaffold(
     tri_budget: int | None = None,
     assembly_line: bool = False,
     neural_full_mode: bool = False,
+    neural_tri_count: int = 0,
+    neural_fallback_rgb: tuple[float, float, float] = (0.68, 0.64, 0.60),
+    neural_backend: str = "",
 ) -> dict[str, Any]:
     """Execute the full 5-Stage Studio Asset Creation Pipeline with < 50 fail -> retry -> stop + learn."""
     _use_neural_full = bool(neural_full_mode and (out_dir / "assets" / "neural_full.glb").is_file())
-    total_generations = 1 if _use_neural_full else max(1, 1 + int(max_generation_retries))
+    total_generations = max(1, 1 + int(max_generation_retries))
+    _best_neural_score = -1.0
+    _best_neural_snap: tuple[bytes, dict[str, Any], dict[str, Any], dict[str, Any], dict[str, Any]] | None = None
     generation_history: list[dict[str, Any]] = []
     learned_notes: list[str] = []
     judge_provider: Any | None = None
@@ -8888,6 +8893,43 @@ def _run_five_stage_scaffold(
                 f"[scaffold:{slug}] === FULL GENERATION RETRY {gen_idx}/{total_generations} "
                 f"(applying {len(learned_notes)} learned failure constraint(s)) ==="
             )
+            if _use_neural_full and reference_image is not None and Path(reference_image).is_file():
+                try:
+                    import hybrid_front as hf_mod
+                    import local_gen3d
+
+                    retry_raw = out_dir / "build" / f"local_gen3d_retry{gen_idx}.glb"
+                    retry_mc = 304 if (neural_backend or "").lower() == "triposr" else None
+                    retry_fg = 0.78 if (neural_backend or "").lower() == "triposr" else None
+                    print(
+                        f"[scaffold:{slug}] refining neural sculpture for generation {gen_idx} "
+                        f"(mc={retry_mc or 'auto'}, fg_ratio={retry_fg or 'auto'}, poly_budget=95000)..."
+                    )
+                    r_gen = local_gen3d.generate_local_mesh(
+                        prompt=f"{name}. {active_brief}".strip(),
+                        out_glb=retry_raw,
+                        reference_image=Path(reference_image),
+                        poly_budget=95000,
+                        mc_resolution=retry_mc,
+                        foreground_ratio=retry_fg,
+                    )
+                    if r_gen.ok and not r_gen.fallback_to_procedural and retry_raw.is_file():
+                        full_p = out_dir / "assets" / "neural_full.glb"
+                        r_prep = hf_mod.prepare_neural_full_glb(
+                            retry_raw,
+                            full_p,
+                            fallback_rgb=neural_fallback_rgb,
+                            bake_size=1024,
+                            source_backend=str(r_gen.backend_used or neural_backend or ""),
+                            ref_image=Path(reference_image),
+                        )
+                        neural_tri_count = max(int(neural_tri_count or 0), int(r_prep.get("triangle_count") or 0))
+                        print(
+                            f"[scaffold:{slug}] refined neural sculpture ready -> assets/neural_full.glb "
+                            f"({r_prep.get('triangle_count', '?')} tris, yaw={r_prep.get('aligned_yaw_deg', 0)}deg)"
+                        )
+                except Exception as _r_exc:  # noqa: BLE001
+                    print(f"[scaffold:{slug}] neural refinement retry note: {type(_r_exc).__name__}: {_r_exc}")
             retry_block = "CRITICAL FIXES LEARNED FROM PREVIOUS FAILED GENERATION: " + " | ".join(learned_notes[:5])
             active_brief = (f"{brief.strip()} — {retry_block}" if brief.strip() else retry_block)[:1200]
             active_lessons = (
@@ -8915,6 +8957,17 @@ def _run_five_stage_scaffold(
         )
         last_design_spec, last_final_bp, last_comp, last_stage_log = design_spec, final_bp, comp_report, stage_log
         ov = comp_report.get("overall_score")
+        if _use_neural_full and ov is not None and float(ov) >= _best_neural_score:
+            full_p_snap = out_dir / "assets" / "neural_full.glb"
+            if full_p_snap.is_file():
+                _best_neural_score = float(ov)
+                _best_neural_snap = (
+                    full_p_snap.read_bytes(),
+                    dict(design_spec),
+                    dict(final_bp),
+                    dict(comp_report),
+                    dict(stage_log),
+                )
         gen_rec = {
             "generation": gen_idx,
             "overall_score": ov,
@@ -8950,6 +9003,11 @@ def _run_five_stage_scaffold(
                     f"{gen_idx}/{total_generations} -> learned {len(fail_lessons)} lesson(s); retrying from scratch..."
                 )
                 continue
+            if _use_neural_full and _best_neural_snap is not None and (ov is None or float(ov) < _best_neural_score):
+                best_bytes, design_spec, final_bp, comp_report, stage_log = _best_neural_snap
+                (out_dir / "assets" / "neural_full.glb").write_bytes(best_bytes)
+                last_design_spec, last_final_bp, last_comp, last_stage_log = design_spec, final_bp, comp_report, stage_log
+                ov = comp_report.get("overall_score")
             # Still failing after retry: save diagnostics + learned lessons, remove broken shippable files, STOP & FAIL!
             _archive_and_clean_failed_scaffold(
                 out_dir, slug=slug, design_spec=design_spec, comp_report=comp_report,
@@ -8996,7 +9054,7 @@ def _run_five_stage_scaffold(
         design_spec_file="design_spec.yml",
         stage_comparison_file="stage_comparison.json",
         stage5_gaps=list(last_comp.get("handoff_directives") or []),
-        tri_budget=(max(int(tri_budget or 16000), 16000) if _use_neural_full else tri_budget),
+        tri_budget=(max(int(tri_budget or 8000), int(neural_tri_count * 1.15), 85000) if _use_neural_full else tri_budget),
     )
     ok_final, vmsg_final, final_details = verify_scaffold_dir(
         out_dir, repo_root=repo_root, verify_gate=verify_gate, allow_major_warnings=True,
@@ -9136,7 +9194,7 @@ def scaffold_new_recipe(
                     and not _is_vehicle_subject(name, brief)
                 )
             )
-            _gen_poly_budget = max(int(tri_budget or 8000), 14000) if _is_likely_full_neural else tri_budget
+            _gen_poly_budget = max(int(tri_budget or 8000), 85000) if _is_likely_full_neural else tri_budget
             gen_res = local_gen3d.generate_local_mesh(
                 prompt=f"{name}. {brief}".strip(),
                 out_glb=raw_gen_glb,
@@ -9163,8 +9221,9 @@ def scaffold_new_recipe(
                             raw_gen_glb,
                             full_p,
                             fallback_rgb=(float(fb_rgb[0]), float(fb_rgb[1]), float(fb_rgb[2])),
-                            bake_size=768,
+                            bake_size=1024,
                             source_backend=str(gen_res.backend_used or ""),
+                            ref_image=ref_img_path,
                         )
                     except Exception as _prep_exc:  # noqa: BLE001
                         shutil.copy2(raw_gen_glb, full_p)
@@ -9293,6 +9352,11 @@ def scaffold_new_recipe(
                 and hybrid_meta.get("mode") == "full_asset"
                 and (out_dir / "assets" / "neural_full.glb").is_file()
             ),
+            neural_tri_count=int((hybrid_meta or {}).get("triangle_count") or 0),
+            neural_fallback_rgb=tuple(
+                float(x) for x in (((ref_meta.get("palette_hint") or {}).get("primary_rgb") or [0.68, 0.64, 0.60])[:3])
+            ),
+            neural_backend=str((hybrid_meta or {}).get("backend") or ""),
         )
         res_5["reference"] = {k: (str(v) if isinstance(v, Path) else v) for k, v in ref_meta.items()}
         if hybrid_meta is not None:
