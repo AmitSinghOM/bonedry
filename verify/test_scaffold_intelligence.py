@@ -2985,7 +2985,7 @@ def test_neural_full_glb_preserved_and_five_stage_fast_path() -> None:
             assert slog.get("neural_full_asset", {}).get("status") == "ok", slog
             assert comp.get("repairs_run") == [], comp
 
-            # Part C: _run_five_stage_scaffold caps generations to 1 when neural_full_mode fails threshold
+            # Part C: _run_five_stage_scaffold runs neural refinement retries (1 + max_generation_retries) when failing threshold
             comp_calls["n"] = 0
             err_caught: bs.ScaffoldQualityError | None = None
             try:
@@ -3009,8 +3009,8 @@ def test_neural_full_glb_preserved_and_five_stage_fast_path() -> None:
             except bs.ScaffoldQualityError as exc:
                 err_caught = exc
             assert err_caught is not None, "expected ScaffoldQualityError"
-            assert comp_calls["n"] == 1, f"expected 1 neural generation attempt, got {comp_calls['n']}"
-            assert len(err_caught.report.get("generations") or []) == 1, err_caught.report
+            assert comp_calls["n"] == 3, f"expected 3 neural generation attempts, got {comp_calls['n']}"
+            assert len(err_caught.report.get("generations") or []) == 3, err_caught.report
         finally:
             bs.plan_asset_skeleton = orig_plan
             bs.compare_final_against_spec = orig_comp
