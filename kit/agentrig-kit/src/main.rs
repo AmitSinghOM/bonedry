@@ -7,7 +7,7 @@ mod pbr;
 use crate::blueprint::{compact_schema_prompt, json_schema, Blueprint};
 use crate::critic::critic_glb;
 use crate::geom::sculpt_blueprint;
-use crate::glb::{graft_glb, write_sculpted_glb};
+use crate::glb::{graft_glb, polish_glb, write_sculpted_glb};
 use crate::pbr::{bake_material, BakedPbr};
 use std::collections::HashMap;
 use std::env;
@@ -23,6 +23,7 @@ fn print_help() {
          USAGE:\n\
            agentrig-kit sculpt --in <blueprint.yml|json> --out <mesh.glb> [--tex-size 512] [--json]\n\
            agentrig-kit graft  --source <mesh.glb> --target <variant.glb> [--target <v2.glb>...] [--json]\n\
+          agentrig-kit polish --in <mesh.glb> --out <polished.glb> [--taubin-passes 3] [--sharpen 0.22] [--crease-deg 45] [--json]\n\
            agentrig-kit critic --in <asset.glb> [--blueprint <bp.yml>] [--ground-z 0.0] [--json]\n\
            agentrig-kit schema [--compact | --json-schema]\n\
            agentrig-kit --version | --help",
@@ -242,6 +243,79 @@ fn cmd_schema(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+
+fn cmd_polish(args: &[String]) -> Result<(), String> {
+    let mut in_path: Option<PathBuf> = None;
+    let mut out_path: Option<PathBuf> = None;
+    let mut taubin_passes: u8 = 3;
+    let mut sharpen: f32 = 0.22;
+    let mut crease_deg: Option<f32> = Some(45.0);
+    let mut as_json = false;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--in" | "-i" => {
+                i += 1;
+                in_path = Some(PathBuf::from(args.get(i).ok_or("--in requires a path")?));
+            }
+            "--out" | "-o" => {
+                i += 1;
+                out_path = Some(PathBuf::from(args.get(i).ok_or("--out requires a path")?));
+            }
+            "--taubin-passes" => {
+                i += 1;
+                let s = args.get(i).ok_or("--taubin-passes requires an integer")?;
+                taubin_passes = s
+                    .parse::<u8>()
+                    .map_err(|_| format!("invalid --taubin-passes '{}'", s))?;
+            }
+            "--sharpen" => {
+                i += 1;
+                let s = args.get(i).ok_or("--sharpen requires a float")?;
+                sharpen = s
+                    .parse::<f32>()
+                    .map_err(|_| format!("invalid --sharpen '{}'", s))?;
+            }
+            "--crease-deg" => {
+                i += 1;
+                let s = args.get(i).ok_or("--crease-deg requires a float or 'none'")?;
+                if s.eq_ignore_ascii_case("none") {
+                    crease_deg = None;
+                } else {
+                    crease_deg = Some(
+                        s.parse::<f32>()
+                            .map_err(|_| format!("invalid --crease-deg '{}'", s))?,
+                    );
+                }
+            }
+            "--json" => as_json = true,
+            other => return Err(format!("unknown polish flag '{}'", other)),
+        }
+        i += 1;
+    }
+    let in_path = in_path.ok_or("polish requires --in <mesh.glb>")?;
+    let out_path = out_path.ok_or("polish requires --out <polished.glb>")?;
+    let summary = polish_glb(&in_path, &out_path, taubin_passes, sharpen, crease_deg)?;
+    if as_json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&summary).map_err(|e| e.to_string())?
+        );
+    } else {
+        println!(
+            "polished {} ({} meshes, {} verts, {} -> {} tris, {} degenerates removed) -> {}",
+            summary.file,
+            summary.meshes_polished,
+            summary.vertices,
+            summary.triangles_in,
+            summary.triangles_out,
+            summary.degenerates_removed,
+            summary.out_path
+        );
+    }
+    Ok(())
+}
+
 fn main() {
     let args: Vec<String> = env::args().collect();
     if args.len() < 2 {
@@ -251,6 +325,7 @@ fn main() {
     let res = match args[1].as_str() {
         "sculpt" => cmd_sculpt(&args[2..]),
         "graft" => cmd_graft(&args[2..]),
+        "polish" => cmd_polish(&args[2..]),
         "critic" => cmd_critic(&args[2..]),
         "schema" => cmd_schema(&args[2..]),
         "--version" | "-V" => {
@@ -1071,5 +1146,152 @@ parts:
         let rep2 = critic::critic_glb(&glb_bad, Some(&bp2), Some(0.0)).expect("critic bad box");
         assert!(!rep2.ok && rep2.findings.iter().any(|f| f.code == "inverted_volume"), "expected inverted_volume finding: {:?}", rep2.findings);
         let _ = fs::remove_file(&glb_bad);
+    }
+
+    #[test]
+    fn test_polish_glb_smooths_jitter_removes_degenerates_and_preserves_colors() {
+        let yaml = r#"version: 1
+asset:
+  name: polish_sphere_test
+  category: prop
+  ground_z: 0.0
+materials:
+  clay:
+    preset: painted_wood
+    tint: [0.7, 0.5, 0.4]
+parts:
+  - name: bust
+    material: clay
+    primitive: sphere
+    at: [0.0, 0.0, 0.5]
+    r: 0.5
+    segments: 16
+    rings: 12"#;
+        let bp = blueprint::Blueprint::parse(yaml, Some("yml")).expect("parse sphere");
+        let mut meshes = sculpt_blueprint(&bp);
+        assert_eq!(meshes.len(), 1);
+        // Inject high-frequency stair-step vertex noise centered around (0, 0.5, 0) in Z-up
+        let mut noisy_pos = Vec::with_capacity(meshes[0].positions.len());
+        let mut cols = Vec::with_capacity(meshes[0].positions.len());
+        for (vi, &p) in meshes[0].positions.iter().enumerate() {
+            let jitter = if vi % 2 == 0 { 0.03 } else { -0.03 };
+            let dx = p[0];
+            let dy = p[1];
+            let dz = p[2] - 0.5;
+            let len = (dx * dx + dy * dy + dz * dz).sqrt().max(1e-5);
+            noisy_pos.push([
+                p[0] + jitter * (dx / len),
+                p[1] + jitter * (dy / len),
+                p[2] + jitter * (dz / len),
+            ]);
+            cols.push([0.8f32, 0.35, 0.25]);
+        }
+        meshes[0].positions = noisy_pos;
+        // Append one degenerate triangle referencing the same vertex twice
+        let first_v = meshes[0].indices[0];
+        meshes[0].indices.extend_from_slice(&[first_v, first_v, first_v]);
+
+        let raw_p = tmp_path("polish_raw.glb");
+        let out_p = tmp_path("polish_out.glb");
+        // Write custom raw GLB carrying COLOR_0 + TEXCOORD_0 + POSITION + indices
+        let mut bin = Vec::new();
+        let align4 = |b: &mut Vec<u8>| {
+            while b.len() % 4 != 0 {
+                b.push(0);
+            }
+        };
+        let push_f3 = |b: &mut Vec<u8>, data: &[[f32; 3]]| -> (usize, usize, [f32; 3], [f32; 3]) {
+            align4(b);
+            let off = b.len();
+            let mut mn = [f32::INFINITY; 3];
+            let mut mx = [f32::NEG_INFINITY; 3];
+            for v in data {
+                for k in 0..3 {
+                    b.extend_from_slice(&v[k].to_le_bytes());
+                    mn[k] = mn[k].min(v[k]);
+                    mx[k] = mx[k].max(v[k]);
+                }
+            }
+            (off, b.len() - off, mn, mx)
+        };
+        let push_f2 = |b: &mut Vec<u8>, data: &[[f32; 2]]| -> (usize, usize) {
+            align4(b);
+            let off = b.len();
+            for v in data {
+                b.extend_from_slice(&v[0].to_le_bytes());
+                b.extend_from_slice(&v[1].to_le_bytes());
+            }
+            (off, b.len() - off)
+        };
+        let push_u32 = |b: &mut Vec<u8>, data: &[u32]| -> (usize, usize) {
+            align4(b);
+            let off = b.len();
+            for &x in data {
+                b.extend_from_slice(&x.to_le_bytes());
+            }
+            (off, b.len() - off)
+        };
+        let (p_off, p_len, p_mn, p_mx) = push_f3(&mut bin, &meshes[0].positions);
+        let (c_off, c_len, _, _) = push_f3(&mut bin, &cols);
+        let (u_off, u_len) = push_f2(&mut bin, &meshes[0].uvs);
+        let (i_off, i_len) = push_u32(&mut bin, &meshes[0].indices);
+        let raw_doc = json!({
+            "asset": { "version": "2.0" },
+            "scene": 0,
+            "scenes": [{ "nodes": [0] }],
+            "nodes": [{ "mesh": 0 }],
+            "meshes": [{
+                "name": "bust",
+                "primitives": [{
+                    "attributes": { "POSITION": 0, "COLOR_0": 1, "TEXCOORD_0": 2 },
+                    "indices": 3
+                }]
+            }],
+            "accessors": [
+                { "bufferView": 0, "componentType": 5126, "count": meshes[0].positions.len(), "type": "VEC3", "min": p_mn, "max": p_mx },
+                { "bufferView": 1, "componentType": 5126, "count": cols.len(), "type": "VEC3" },
+                { "bufferView": 2, "componentType": 5126, "count": meshes[0].uvs.len(), "type": "VEC2" },
+                { "bufferView": 3, "componentType": 5125, "count": meshes[0].indices.len(), "type": "SCALAR" }
+            ],
+            "bufferViews": [
+                { "buffer": 0, "byteOffset": p_off, "byteLength": p_len, "target": 34962 },
+                { "buffer": 0, "byteOffset": c_off, "byteLength": c_len, "target": 34962 },
+                { "buffer": 0, "byteOffset": u_off, "byteLength": u_len, "target": 34962 },
+                { "buffer": 0, "byteOffset": i_off, "byteLength": i_len, "target": 34963 }
+            ],
+            "buffers": [{ "byteLength": bin.len() }]
+        });
+        write_glb(&raw_p, &raw_doc, &bin, &[]).expect("write raw polish glb");
+
+        let sum = polish_glb(&raw_p, &out_p, 3, 0.15, Some(45.0)).expect("polish glb");
+        assert_eq!(sum.meshes_polished, 1);
+        assert_eq!(sum.degenerates_removed, 1);
+        assert_eq!(sum.triangles_out + 1, sum.triangles_in);
+
+        let out_doc = load_glb(&out_p).expect("reload polished glb");
+        let prim = &out_doc.doc["meshes"][0]["primitives"][0];
+        assert!(prim["attributes"].get("POSITION").is_some());
+        assert!(prim["attributes"].get("NORMAL").is_some());
+        assert!(prim["attributes"].get("TEXCOORD_0").is_some());
+        assert!(prim["attributes"].get("TANGENT").is_some());
+        assert!(prim["attributes"].get("COLOR_0").is_some());
+
+        let p_acc = prim["attributes"]["POSITION"].as_u64().unwrap() as usize;
+        let (p_flat, _) = crate::glb::read_accessor_f32(&out_doc.doc, &out_doc.bin, p_acc).unwrap();
+        let rad_dev = |pts: &[[f32; 3]]| -> f32 {
+            let mut s = 0.0f32;
+            for p in pts {
+                let r = (p[0] * p[0] + p[1] * p[1] + (p[2] - 0.5) * (p[2] - 0.5)).sqrt();
+                s += (r - 0.5).abs();
+            }
+            s / (pts.len() as f32)
+        };
+        let polished_pts: Vec<[f32; 3]> = p_flat.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect();
+        let before_dev = rad_dev(&meshes[0].positions);
+        let after_dev = rad_dev(&polished_pts);
+        assert!(after_dev < before_dev * 0.65, "expected jitter reduced: {} -> {}", before_dev, after_dev);
+
+        let _ = fs::remove_file(&raw_p);
+        let _ = fs::remove_file(&out_p);
     }
 }

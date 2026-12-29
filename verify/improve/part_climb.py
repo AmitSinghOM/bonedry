@@ -1,7 +1,7 @@
 """Generic, zero-hardcoding part-by-part hill-climbing and automatic part locking.
 
 Discovers logical parts dynamically from any asset (YAML/JSON blueprint parts,
-Python mesh.py builder functions/mesh names, BoneDry .bd part declarations, or
+Python mesh.py builder functions/mesh names or
 exported GLB/critic names), tracks per-part 0-100 craftsmanship scores and
 "what is missing to reach 100" across rounds and runs, automatically locks
 parts once they reach >= lock_threshold (default 99/100) with zero major
@@ -25,17 +25,6 @@ _PY_NAME_RE = re.compile(
     r"""(?:add_part|Part|mesh_name|part_name|box_beveled|lathe|loft|extrude_poly|sphere|cone|torus|capsule|cylinder|tube)\s*\(\s*["']([A-Za-z0-9_.-]{2,48})["']"""
     r"""|(?:name|part)\s*=\s*["']([A-Za-z0-9_.-]{2,48})["']"""
 )
-_BD_PART_RE = re.compile(
-    r"""\b(?:part_[a-z0-9_]+|equip|cloth|hair|weapon|shield)\s*\(\s*["']([A-Za-z0-9_.-]{2,48})["']"""
-    r"""|\bpart_([a-z0-9_]{2,48})\s*\(""",
-    re.IGNORECASE,
-)
-
-
-def _bd_match_name(m: re.Match[str]) -> str:
-    return m.group(1) or m.group(2) or ""
-
-
 def _norm_key(name: str) -> str:
     return re.sub(r"[^a-z0-9]+", "_", str(name or "").strip().lower()).strip("_")
 
@@ -108,14 +97,8 @@ def discover_parts(
             if val and not val.endswith((".glb", ".png", ".yml", ".json")):
                 found.append(val)
 
-    # 4. BoneDry .bd named part/equip/cloth/hair calls
-    if pack_text:
-        for m in _BD_PART_RE.finditer(pack_text):
-            nm = _bd_match_name(m)
-            if nm:
-                found.append(nm)
-
-    # 5. Exported GLB mesh names & deterministic Rust kit_critic part names
+    _ = pack_text
+    # 4. Exported GLB mesh names & deterministic Rust kit_critic part names
     if isinstance(verdict, dict):
         glb = verdict.get("glb")
         if isinstance(glb, dict):
@@ -887,46 +870,6 @@ def enforce_python_locks(
     return splice_python_parts(cand_text, base_text, locked_parts)
 
 
-def enforce_bd_locks(
-    base_text: str,
-    cand_text: str,
-    locked_parts: list[str],
-) -> tuple[str, list[str]]:
-    """Copy exact `.bd` call lines for `locked_parts` from `base_text` into `cand_text`."""
-    if not locked_parts:
-        return cand_text, []
-    locked_norms = {_norm_key(p) for p in locked_parts}
-    base_by_norm: dict[str, str] = {}
-    for line in base_text.splitlines():
-        m = _BD_PART_RE.search(line)
-        if m:
-            nm = _bd_match_name(m)
-            nk = _norm_key(nm)
-            if nk in locked_norms and nk not in base_by_norm:
-                base_by_norm[nk] = line
-
-    if not base_by_norm:
-        return cand_text, []
-
-    restored: list[str] = []
-    out_lines: list[str] = []
-    for line in cand_text.splitlines():
-        m = _BD_PART_RE.search(line)
-        if m:
-            nm = _bd_match_name(m)
-            nk = _norm_key(nm)
-            if nk in base_by_norm and line != base_by_norm[nk]:
-                out_lines.append(base_by_norm[nk])
-                restored.append(nm)
-                continue
-        out_lines.append(line)
-
-    if not restored:
-        return cand_text, []
-    trailing = "\n" if cand_text.endswith("\n") else ""
-    return "\n".join(out_lines) + trailing, restored
-
-
 def splice_parts(
     target_text: str,
     source_text: str,
@@ -939,8 +882,6 @@ def splice_parts(
         return enforce_blueprint_locks(source_text, target_text, part_names)
     if kind in ("mesh", "python"):
         return splice_python_parts(target_text, source_text, part_names)
-    if kind == "bd":
-        return enforce_bd_locks(source_text, target_text, part_names)
     return target_text, []
 
 
@@ -951,7 +892,7 @@ def enforce_locked_parts(
     *,
     kind: str,
 ) -> tuple[str, list[str]]:
-    """Dispatch hard lock restoration by source kind (`blueprint`, `mesh`, or `bd`)."""
+    """Dispatch hard lock restoration by source kind (`blueprint` or `mesh`)."""
     return splice_parts(cand_text, base_text, locked_parts, kind=kind)
 
 

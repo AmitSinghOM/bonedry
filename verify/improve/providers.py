@@ -1402,13 +1402,6 @@ def rescue_and_format_json(
     return None, last_err
 
 
-BONEDRY_FORMAT_RESCUE_SYSTEM = """You are a strict BoneDry `.bd` Code Formatter & Completion Specialist for AgentRig.
-You are given raw, malformed, reasoning-wrapped, or mid-stream timed-out output from another LLM that was writing a BoneDry `.bd` 3D rig/mesh script.
-Your ONLY job is to:
-1. Preserve EVERY valid bone, joint, clip, mesh/part, and design decision already drafted in the partial output.
-2. Repair any syntax errors, unfinished blocks, or missing closing brackets/calls and complete the `.bd` script cleanly.
-3. Return ONLY the complete, valid BoneDry `.bd` script (no markdown fences, no prose, no explanations)."""
-
 PYTHON_FORMAT_RESCUE_SYSTEM = """You are a strict Python `mesh.py` Code Formatter & Completion Specialist for AgentRig.
 You are given raw, malformed, reasoning-wrapped, or mid-stream timed-out output from another LLM that was editing a Python `verify/meshkit` sculpting script.
 Your ONLY job is to:
@@ -1436,7 +1429,6 @@ def rescue_and_format_output(
 
     Supports `output_kind`:
       - `"json"`: delegates to `rescue_and_format_json` (JSON Blueprints, specs, decider JSON)
-      - `"bonedry"`: repairs & completes BoneDry `.bd` scripts (improve loop & castle author)
       - `"python"`: repairs & completes Python `mesh.py` scripts (improve loop)
       - `"text"`: distills & completes plain-text summaries/verdicts (decider)
     """
@@ -1465,7 +1457,6 @@ def rescue_and_format_output(
         return None, "no formatter models available"
 
     sys_map = {
-        "bonedry": BONEDRY_FORMAT_RESCUE_SYSTEM,
         "python": PYTHON_FORMAT_RESCUE_SYSTEM,
         "text": TEXT_FORMAT_RESCUE_SYSTEM,
     }

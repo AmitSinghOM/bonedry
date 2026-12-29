@@ -134,8 +134,7 @@ def _make_variant_tree(root: Path) -> None:
     (root / "out" / "witch.glb").write_bytes(b"glb")
     (root / "out" / "verdict.json").write_text("{}")
     (root / "verdict.json").write_text("{}")
-    (root / "manifest.yml").write_text("id: witch/v1\nscript: witch.bd\n")
-    (root / "witch.bd").write_text("# pack\n")
+    (root / "manifest.yml").write_text("id: witch/v1\npipeline_mode: direct_mesh\nmesh_blueprint: blueprint.yml\n")
     (root / "blueprint.yml").write_text("version: 1\nasset: witch\nparts: []\n")
 
 
@@ -154,7 +153,7 @@ def test_publish_writes_resumable_checkpoint() -> None:
     ri.publish(result, dest, workdir)
     ck = dest / "checkpoint"
     check("checkpoint tree holds the manifest and sources",
-          (ck / "manifest.yml").is_file() and (ck / "witch.bd").is_file() and (ck / "blueprint.yml").is_file())
+          (ck / "manifest.yml").is_file() and (ck / "blueprint.yml").is_file())
     check("checkpoint tree excludes build output", not (ck / "out").exists() and not (ck / "verdict.json").exists())
     check("checkpoint tree carries the part ledger so locks survive",
           (ck / ri.part_climb.LEDGER_FILENAME).is_file())
@@ -232,9 +231,9 @@ def _run_loop_scenario(judge_calls: dict, craft: dict) -> dict:
     rdir = recipes / "witch" / "v1"
     rdir.mkdir(parents=True)
     (rdir / "manifest.yml").write_text(yaml.safe_dump({
-        "id": "witch/v1", "script": "witch.bd",
+        "id": "witch/v1", "pipeline_mode": "direct_mesh", "mesh_blueprint": "blueprint.yml",
         "judge_questions": [{"id": f"q{i}", "question": f"question {i}"} for i in range(7)]}))
-    (rdir / "witch.bd").write_text("// pack\n")
+    (rdir / "blueprint.yml").write_text("version: 1\nasset: {name: witch}\nparts: []\n")
     workdir = tmp / "work"
     verdict = {"status": "PASS", "glb": {"meshes": 24, "anim_channel_count": 100, "prim_vertex_counts": [2000]}}
     seen: dict[str, int] = {}
@@ -270,7 +269,7 @@ def _run_loop_scenario(judge_calls: dict, craft: dict) -> dict:
                 continue
             vd = Path(wd) / "variants" / nm
             shutil.copytree(rd, vd, dirs_exist_ok=True)
-            (vd / "witch.bd").write_text(f"// pack changed by {nm}\n")
+            (vd / "blueprint.yml").write_text(f"# changed by {nm}\nversion: 1\nasset: {{name: witch}}\nparts: []\n")
             out.append(Variant(name=nm, recipe_dir=vd, origin="grid", changes=[f"{nm}:tweak"]))
         return out
 
@@ -313,7 +312,7 @@ def test_loop_saves_checkpoint_below_floor() -> None:
           bool(ck) and ck["quality_score"] >= ck["base_quality"] + ri.CHECKPOINT_MIN_GAIN, str(ck))
     check("report records the base quality", isinstance(r.get("base_quality"), float))
     check("the checkpoint recipe tree is published and resumable",
-          (r["_pub"] / "checkpoint" / "manifest.yml").is_file() and (r["_pub"] / "checkpoint" / "witch.bd").read_text().startswith("// pack changed by g1"))
+          (r["_pub"] / "checkpoint" / "manifest.yml").is_file() and (r["_pub"] / "checkpoint" / "blueprint.yml").read_text().startswith("# changed by g1"))
     g2 = next(v for v in r["variants"] if v["name"] == "g2")
     check("a worse variant that skipped the critique inherits the base craft and cannot win",
           g2.get("craft_imputed") is True and g2["quality_score"] < next(v for v in r["variants"] if v["name"] == "base")["quality_score"])

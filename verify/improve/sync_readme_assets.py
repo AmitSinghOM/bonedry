@@ -590,7 +590,7 @@ def apply_promoted_recipes(
         if not manifest_path.exists():
             continue
         manifest = yaml.safe_load(manifest_path.read_text(encoding="utf-8")) or {}
-        source_candidates = [manifest.get("script") or "pack.bd"]
+        source_candidates = [str(manifest["script"])] if manifest.get("script") else []
         if manifest.get("mesh_script"):
             source_candidates.append(str(manifest["mesh_script"]))
         if manifest.get("mesh_blueprint"):
@@ -604,7 +604,7 @@ def apply_promoted_recipes(
         if (best_dir / "parts_state.json").is_file():
             candidates.append("parts_state.json")
 
-        # Check whether at least one *source* file (.bd / mesh.py / blueprint) actually differs
+        # Check whether at least one *source* file (blueprint.yml / mesh.py) actually differs
         # (never bump a version if only parts_state.json score history changed).
         changed_files: list[tuple[str, bytes]] = []
         source_changed = False
@@ -687,7 +687,7 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--apply-docs-if-promoted", action="store_true",
                     help="update docs/assets/ and README showcase table only when a variant is promoted")
     ap.add_argument("--apply-recipes-if-promoted", action="store_true",
-                    help="promote winning recipe source scripts (.bd / mesh.py) into recipes/")
+                    help="promote winning recipe sources (blueprint.yml / mesh.py) into recipes/")
     ap.add_argument("--bump-version", action="store_true",
                     help="create a new version directory (vN+1) on promotion instead of overwriting vN in place")
     ap.add_argument("--keep-versions", type=int, default=DEFAULT_KEEP_VERSIONS,

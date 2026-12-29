@@ -5,15 +5,19 @@ Extracts the clean front/head focal shell from a single-image 3D reconstruction
 (e.g. TripoSR or AGENTRIG_GEN3D_ENDPOINT output), bakes any per-vertex COLOR_0
 into an embedded PBR baseColorTexture PNG, computes smooth normals/UVs/tangents,
 and attaches the sculpted focal shell cleanly onto AgentRig's procedural
-rigged body GLB (`build/<slug>_mesh.glb`) prior to BoneDry skinning and graft.
+rigged body GLB (`build/<slug>_mesh.glb`) prior to rigging and graft.
 """
 
 from __future__ import annotations
 
 import json
 import math
+import os
 import re
+import shutil
 import struct
+import subprocess
+import tempfile
 import zlib
 from pathlib import Path
 from typing import Any
@@ -121,13 +125,13 @@ def _encode_rgb_png(rgb_hw3: np.ndarray) -> bytes:
     return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", comp) + chunk(b"IEND", b"")
 
 
-def _bake_vertex_colors_png(
+def _bake_vertex_colors_rgb(
     uvs: np.ndarray,
     colors_rgb: np.ndarray | None,
     fallback_rgb: tuple[float, float, float] = (0.68, 0.64, 0.60),
     size: int = 128,
     tris: np.ndarray | None = None,
-) -> tuple[bytes, list[float]]:
+) -> tuple[np.ndarray, list[float]]:
     """Bake per-vertex RGB [0..1] onto a padded 2D PNG texture + return median dominant RGB."""
     if colors_rgb is None or len(colors_rgb) == 0:
         r, g, b = [int(round(max(0.0, min(1.0, c)) * 255.0)) for c in fallback_rgb]
@@ -135,7 +139,7 @@ def _bake_vertex_colors_png(
         tex[:, :, 0] = r
         tex[:, :, 1] = g
         tex[:, :, 2] = b
-        return _encode_rgb_png(tex), [round(r / 255.0, 3), round(g / 255.0, 3), round(b / 255.0, 3)]
+        return tex.astype(np.float32) / 255.0, [round(r / 255.0, 3), round(g / 255.0, 3), round(b / 255.0, 3)]
 
     cols = colors_rgb[:, :3].astype(np.float32)
     if float(cols.max()) > 1.01:
@@ -197,7 +201,107 @@ def _bake_vertex_colors_png(
         filled[upd] = True
     if np.any(~filled):
         img[~filled] = dom
-    return _encode_rgb_png(np.clip(img * 255.0, 0, 255).astype(np.uint8)), dom_rgb
+    return np.clip(img, 0.0, 1.0).astype(np.float32), dom_rgb
+
+
+def _bake_vertex_colors_png(
+    uvs: np.ndarray,
+    colors_rgb: np.ndarray | None,
+    fallback_rgb: tuple[float, float, float] = (0.68, 0.64, 0.60),
+    size: int = 128,
+    tris: np.ndarray | None = None,
+) -> tuple[bytes, list[float]]:
+    """Bake per-vertex RGB [0..1] onto a padded 2D PNG texture + return median dominant RGB."""
+    rgb, dom_rgb = _bake_vertex_colors_rgb(uvs, colors_rgb, fallback_rgb=fallback_rgb, size=size, tris=tris)
+    return _encode_rgb_png(np.clip(rgb * 255.0, 0, 255).astype(np.uint8)), dom_rgb
+
+
+def _bake_sobel_normal_png(rgb_hw3: np.ndarray, strength: float = 2.0) -> bytes:
+    """Derive a tangent-space PBR normal map PNG via Rec.601 luminance + Sobel relief gradients."""
+    h = (
+        0.299 * rgb_hw3[:, :, 0]
+        + 0.587 * rgb_hw3[:, :, 1]
+        + 0.114 * rgb_hw3[:, :, 2]
+    ).astype(np.float32)
+    # Mild 3x3 box pre-filter keeps voxel/splat noise out while preserving facial/crease contours
+    hp = np.pad(h, 1, mode="edge")
+    hs = (
+        hp[:-2, :-2] + hp[:-2, 1:-1] + hp[:-2, 2:]
+        + hp[1:-1, :-2] + 2.0 * hp[1:-1, 1:-1] + hp[1:-1, 2:]
+        + hp[2:, :-2] + hp[2:, 1:-1] + hp[2:, 2:]
+    ) / 10.0
+    p = np.pad(hs, 1, mode="edge")
+    gx = (
+        (p[:-2, 2:] + 2.0 * p[1:-1, 2:] + p[2:, 2:])
+        - (p[:-2, :-2] + 2.0 * p[1:-1, :-2] + p[2:, :-2])
+    ) * 0.125
+    gy = (
+        (p[2:, :-2] + 2.0 * p[2:, 1:-1] + p[2:, 2:])
+        - (p[:-2, :-2] + 2.0 * p[:-2, 1:-1] + p[:-2, 2:])
+    ) * 0.125
+    nx = -gx * float(strength)
+    ny = -gy * float(strength)
+    nz = np.ones_like(nx, dtype=np.float32)
+    inv_len = 1.0 / np.sqrt(nx * nx + ny * ny + nz * nz + 1e-8)
+    n_rgb = np.stack(
+        [
+            0.5 + 0.5 * (nx * inv_len),
+            0.5 + 0.5 * (ny * inv_len),
+            0.5 + 0.5 * (nz * inv_len),
+        ],
+        axis=-1,
+    )
+    return _encode_rgb_png(np.clip(n_rgb * 255.0, 0, 255).astype(np.uint8))
+
+
+def _find_agentrig_kit_bin() -> str | None:
+    env_bin = os.environ.get("AGENTRIG_KIT_BIN", "").strip()
+    if env_bin and Path(env_bin).is_file():
+        return env_bin
+    root = Path(__file__).resolve().parents[2]
+    for cand in (
+        root / "kit" / "target" / "release" / "agentrig-kit",
+        root / "kit" / "target" / "debug" / "agentrig-kit",
+    ):
+        if cand.is_file():
+            return str(cand)
+    return shutil.which("agentrig-kit")
+
+
+def _try_rust_polish_glb(raw_p: Path) -> tuple[dict[str, Any], bytes, bool] | None:
+    """Run `agentrig-kit polish` on raw neural GLB if binary is built/available; return loaded (gltf, bin, True) or None."""
+    kit_bin = _find_agentrig_kit_bin()
+    if not kit_bin:
+        return None
+    try:
+        with tempfile.TemporaryDirectory(prefix="kit_polish_") as td:
+            out_p = Path(td) / "polished.glb"
+            res = subprocess.run(
+                [
+                    kit_bin,
+                    "polish",
+                    "--in",
+                    str(raw_p),
+                    "--out",
+                    str(out_p),
+                    "--taubin-passes",
+                    "3",
+                    "--sharpen",
+                    "0.22",
+                    "--crease-deg",
+                    "45",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
+            )
+            if res.returncode == 0 and out_p.is_file() and out_p.stat().st_size > 0:
+                gltf, bin_bytes, _ = load_glb_raw(out_p)
+                return gltf, bin_bytes, True
+    except Exception:  # noqa: BLE001
+        return None
+    return None
 
 
 def _compute_smooth_normals(pos: np.ndarray, tris: np.ndarray) -> np.ndarray:
@@ -414,6 +518,7 @@ def extract_front_focal_mesh(
     tan_acc = add_arr(tan_y, "VEC4", 5126, 34962)
     idx_acc = add_arr(flat_idx, "SCALAR", 5125, 34963)
     img_bv = add_bytes(png_bytes)
+    nrm_img_bv = add_bytes(nrm_png_bytes)
 
     gltf: dict[str, Any] = {
         "asset": {"version": "2.0", "generator": "agentrig-hybrid-front"},
@@ -623,6 +728,9 @@ def compose_hybrid_glb(
         pbr = nfm.get("pbrMetallicRoughness") or {}
         if isinstance(pbr.get("baseColorTexture"), dict):
             pbr["baseColorTexture"]["index"] = int(pbr["baseColorTexture"]["index"]) + tex_base
+        for tk in ("normalTexture", "occlusionTexture", "emissiveTexture"):
+            if isinstance(nfm.get(tk), dict) and "index" in nfm[tk]:
+                nfm[tk]["index"] = int(nfm[tk]["index"]) + tex_base
         mats.append(nfm)
 
     meshes = list(b_gltf.get("meshes") or [])
@@ -748,6 +856,7 @@ def prepare_neural_full_glb(
     min_height: float = 0.65,
     max_height: float = 2.4,
     source_backend: str = "",
+    polish: bool = True,
 ) -> dict[str, Any]:
     """Normalize a full neural GLB (TripoSR/Hunyuan3D/TRELLIS.2): ground Y=0, keep +X front, bake COLOR_0 -> PBR PNG."""
     raw_p = Path(raw_glb)
@@ -775,7 +884,12 @@ def prepare_neural_full_glb(
             "bounds_yup": {"min": nmin, "max": nmax},
         }
 
-    # Vertex-colored neural mesh (TripoSR): orient upright (+Y up, +X front), ground Y=0, bake COLOR_0 -> PBR texture + TANGENT.
+    polished_by_kit = False
+    if polish:
+        polished_res = _try_rust_polish_glb(raw_p)
+        if polished_res is not None:
+            gltf, bin_bytes, polished_by_kit = polished_res
+    # Vertex-colored neural mesh (TripoSR): orient upright (+Y up, +X front), ground Y=0, bake COLOR_0 -> PBR albedo + Sobel normal PNG + TANGENT.
     is_triposr_raw = str(source_backend or "").strip().lower() == "triposr"
     all_pos: list[np.ndarray] = []
     all_nrm: list[np.ndarray] = []
@@ -919,7 +1033,9 @@ def prepare_neural_full_glb(
         nrm = (nrm / np.maximum(nlens[:, None], 1e-8)).astype(np.float32)
 
     tan = _compute_tangents(pos, nrm, uvs, tris)
-    png_bytes, dom_rgb = _bake_vertex_colors_png(uvs, cols, fallback_rgb=fallback_rgb, size=bake_size, tris=tris)
+    alb_rgb, dom_rgb = _bake_vertex_colors_rgb(uvs, cols, fallback_rgb=fallback_rgb, size=bake_size, tris=tris)
+    png_bytes = _encode_rgb_png(np.clip(alb_rgb * 255.0, 0, 255).astype(np.uint8))
+    nrm_png_bytes = _bake_sobel_normal_png(alb_rgb, strength=2.0)
     flat_idx = tris.reshape(-1).astype(np.uint32)
 
     buf = bytearray()
@@ -979,12 +1095,19 @@ def prepare_neural_full_glb(
                 "baseColorFactor": [1.0, 1.0, 1.0, 1.0],
                 "baseColorTexture": {"index": 0},
                 "metallicFactor": 0.04,
-                "roughnessFactor": 0.78,
+                "roughnessFactor": 0.54,
             },
+            "normalTexture": {"index": 1, "scale": 0.85},
         }],
         "samplers": [{"magFilter": 9729, "minFilter": 9987, "wrapS": 33071, "wrapT": 33071}],
-        "images": [{"bufferView": img_bv, "mimeType": "image/png"}],
-        "textures": [{"sampler": 0, "source": 0}],
+        "images": [
+            {"bufferView": img_bv, "mimeType": "image/png"},
+            {"bufferView": nrm_img_bv, "mimeType": "image/png"},
+        ],
+        "textures": [
+            {"sampler": 0, "source": 0},
+            {"sampler": 0, "source": 1},
+        ],
         "accessors": accs,
         "bufferViews": bvs,
         "buffers": [{"byteLength": len(buf)}],
@@ -999,6 +1122,8 @@ def prepare_neural_full_glb(
         "triangle_count": int(len(tris)),
         "vertex_count": int(len(pos)),
         "front_tint": dom_rgb,
-        "images": 1,
+        "images": 2,
+        "normal_texture": True,
+        "polished_by_kit": polished_by_kit,
         "bounds_yup": {"min": nmin, "max": nmax},
     }

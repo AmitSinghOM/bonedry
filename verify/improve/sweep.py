@@ -137,36 +137,42 @@ def build_variants(base_recipe: Path, outdir: Path, *, max_variants: int = 8,
     """
     base_recipe = Path(base_recipe)
     manifest = yaml.safe_load((base_recipe / "manifest.yml").read_text(encoding="utf-8"))
-    fallback = base_recipe.name + ".bd"
-    script = Path(base_recipe) / manifest.get("script", fallback)
-    if not script.exists():
-        script = Path(base_recipe) / fallback
-    direct_mode = str(manifest.get("pipeline_mode") or "").strip().lower() == "direct_mesh"
-    if not script.exists() and not (direct_mode or mesh_rewrites):
-        raise FileNotFoundError(f"no pack script in {base_recipe}")
+    script_rel = manifest.get("script")
+    script = (Path(base_recipe) / str(script_rel)) if script_rel else None
+    mesh_rel_opt, _ = resolve_mesh_source(manifest, base_recipe)
+    mesh_rel = str(mesh_rel_opt or "")
+    has_script = bool(script is not None and script.exists())
+    has_mesh = bool(mesh_rel and (base_recipe / mesh_rel).exists())
+    if not has_script and not has_mesh and not mesh_rewrites and not manifest.get("neural_full_glb"):
+        raise FileNotFoundError(f"no blueprint.yml or mesh_script in {base_recipe}")
     base_text = (
         base_text_override
         if base_text_override is not None
-        else (script.read_text(encoding="utf-8") if script.exists() else "")
+        else (script.read_text(encoding="utf-8") if has_script and script is not None else "")
+    )
+    eff_mesh_base = (
+        mesh_text_override
+        if mesh_text_override is not None
+        else ((base_recipe / mesh_rel).read_text(encoding="utf-8") if has_mesh else "")
     )
     skip = skip or set()
-
-    # (name, bd_text, mesh_text_to_write, changes, is_mesh_rewrite)
     candidates: list[tuple[str, str, str | None, list[str], bool]] = []
     if include_axes:
-        candidates += [(n, t, mesh_text_override, c, False) for n, t, c
-                       in expand_axes(base_text, load_axes(base_recipe), grid=grid)]
+        axes = load_axes(base_recipe)
+        if base_text:
+            candidates += [(n, t, mesh_text_override, c, False) for n, t, c
+                           in expand_axes(base_text, axes, grid=grid)]
+        elif eff_mesh_base:
+            candidates += [(n, "", t, c, True) for n, t, c
+                           in expand_axes(eff_mesh_base, axes, grid=grid)]
     for n, t, c in (rewrites or []):
         candidates.append((n, t, mesh_text_override, c, False))
     for n, mt, c in (mesh_rewrites or []):
         candidates.append((n, base_text, mt, c, True))
-
     outdir = Path(outdir)
     outdir.mkdir(parents=True, exist_ok=True)
     written: list[Variant] = []
     seen: set[str] = set()
-    mesh_rel_opt, _ = resolve_mesh_source(manifest, base_recipe)
-    mesh_rel = str(mesh_rel_opt or "")
     for name, text, mesh_text, changes, is_mesh_rewrite in candidates:
         if name in skip or name in seen:
             continue
@@ -178,7 +184,7 @@ def build_variants(base_recipe: Path, outdir: Path, *, max_variants: int = 8,
             shutil.rmtree(dest, ignore_errors=True)
         shutil.copytree(base_recipe, dest,
                         ignore=shutil.ignore_patterns(AXES_FILE, "__pycache__", "*.pyc"))
-        if text or script.exists():
+        if script is not None and (text or script.exists()):
             (dest / script.name).write_text(text, encoding="utf-8")
         if mesh_text is not None and mesh_rel:
             mpath = dest / mesh_rel
@@ -207,7 +213,10 @@ def resolve_mesh_source(manifest: dict, rdir: Path) -> tuple[str | None, bool]:
 
 def read_variant_script(variant: Variant, manifest: dict) -> str:
     """The variant's current pack source, for feeding back to a rewriter."""
-    script = variant.recipe_dir / manifest.get("script", "pack.bd")
+    rel = manifest.get("script")
+    if not rel:
+        return ""
+    script = variant.recipe_dir / str(rel)
     return script.read_text(encoding="utf-8") if script.exists() else ""
 
 

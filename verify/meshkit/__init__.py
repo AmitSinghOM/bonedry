@@ -6,7 +6,7 @@ embedded procedural PNG PBR textures (`baseColor`, `metallicRoughness`, `normal`
 
 Designed so any AI agent can author rich, curved, beveled, sculpted 3D game
 assets without needing Rust changes or hand-placing raw primitives, then feed
-them into `bonedry` via `load("mesh.glb") | skeleton(...) | bind_skin(...)`
+them directly via `pipeline_mode: direct_mesh` or `agentrig-kit`
 and graft UVs/textures back post-export via `verify/glb_graft.py`.
 """
 

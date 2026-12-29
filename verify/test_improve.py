@@ -42,8 +42,8 @@ def _ensure_fixture_recipes_root() -> Path:
     bdir = root / "biped" / "v1"
     bdir.mkdir(parents=True, exist_ok=True)
     (bdir / "manifest.yml").write_text(
-        "id: biped/v1\nrig: skeleton_bind_skin\nscript: biped_pack.bd\nmesh_script: mesh.py\n"
-        "mesh_out: build/knight_mesh.glb\nfps: 30\nclips: [idle, walk]\n"
+        "id: biped/v1\npipeline_mode: direct_mesh\nrig: direct_mesh_rigid\nmesh_script: mesh.py\n"
+        "mesh_out: build/knight_mesh.glb\nfps: 30\nclips: [idle]\n"
         "exports: [out/biped.glb, out/biped.contact.png]\n"
         "judge_canary:\n  id: canary\n  q: Is this a flat rectangular mechanical plate?\n  want: 'no'\n"
         "judge_questions:\n"
@@ -55,38 +55,10 @@ def _ensure_fixture_recipes_root() -> Path:
         encoding="utf-8",
     )
     (bdir / "improve.yml").write_text(
-        "version: 1\naxes:\n  - id: greatsword_scale\n    find: 'equip\\(\"greatsword\",([^)]*?)scale=[0-9.]+'\n"
-        "    sub: 'equip(\"greatsword\",\\1scale={v}'\n    values: [0.85, 1.15, 1.25]\n"
-        "  - id: idle_breathe\n    find: 'idle_breathe\\(amp=[0-9.]+'\n"
-        "    sub: 'idle_breathe(amp={v}'\n    values: [0.8, 1.2]\n"
-        "  - id: walk_speed\n    find: 'walk_cycle\\(speed=[0-9.]+'\n"
-        "    sub: 'walk_cycle(speed={v}'\n    values: [0.9, 1.1]\n",
-        encoding="utf-8",
-    )
-    (bdir / "biped_pack.bd").write_text(
-        'hero_body = load("build/knight_mesh.glb")\n'
-        'hero = hero_body\n'
-        '  | skeleton("hero")\n'
-        '  | bone("pelvis", head=(0.0, 0.0, 0.88), tail=(0.0, 0.0, 1.06), tag="pelvis")\n'
-        '  | bone("spine", parent="pelvis", head=(0.0, 0.0, 1.06), tail=(0.0, 0.0, 1.28), tag="spine")\n'
-        '  | bone("chest", parent="spine", head=(0.0, 0.0, 1.28), tail=(0.0, 0.0, 1.48), tag="chest")\n'
-        '  | bone("head", parent="chest", head=(0.0, 0.0, 1.48), tail=(0.0, 0.0, 1.68), tag="head")\n'
-        '  | bone("thigh_L", parent="pelvis", head=(0.0, 0.11, 0.88), tail=(0.0, 0.11, 0.46), tag="leg_L")\n'
-        '  | bone("shin_L", parent="thigh_L", head=(0.0, 0.11, 0.46), tail=(0.0, 0.11, 0.05), tag="leg_L")\n'
-        '  | bone("foot_L", parent="shin_L", head=(0.0, 0.11, 0.05), tail=(0.11, 0.11, 0.04), tag="foot_L")\n'
-        '  | bone("thigh_R", parent="pelvis", head=(0.0, -0.11, 0.88), tail=(0.0, -0.11, 0.46), tag="leg_R")\n'
-        '  | bone("shin_R", parent="thigh_R", head=(0.0, -0.11, 0.46), tail=(0.0, -0.11, 0.05), tag="leg_R")\n'
-        '  | bone("foot_R", parent="shin_R", head=(0.0, -0.11, 0.05), tail=(0.11, -0.11, 0.04), tag="foot_R")\n'
-        '  | bone("upper_arm_L", parent="chest", head=(0.0, 0.21, 1.38), tail=(0.0, 0.36, 1.13), tag="arm_L")\n'
-        '  | bone("forearm_L", parent="upper_arm_L", head=(0.0, 0.36, 1.13), tail=(0.0, 0.48, 0.90), tag="arm_L")\n'
-        '  | bone("upper_arm_R", parent="chest", head=(0.0, -0.21, 1.38), tail=(0.0, -0.36, 1.13), tag="arm_R")\n'
-        '  | bone("forearm_R", parent="upper_arm_R", head=(0.0, -0.36, 1.13), tail=(0.0, -0.48, 0.90), tag="arm_R")\n'
-        '  | bind_skin(mesh="hero_body", res=16, mode="cor")\n'
-        '  | socket("weapon_R", parent="forearm_R", at=(0.0, 0.0, 0.265), rot=(0, 72, 0))\n'
-        '  | equip("greatsword", socket="weapon_R", scale=0.85)\n'
-        'idle = hero | animate(name="idle", duration=1.0, fps=30, loop=true) | idle_breathe(amp=1.0)\n'
-        'walk = hero | animate(name="walk", duration=0.8, fps=30, loop=true) | walk_cycle(speed=1.1)\n'
-        'pack = pack_clips([idle, walk]) | lint(swept_collision=false)\n',
+        "version: 1\naxes:\n  - id: visor_width\n    find: 'box_beveled\\(\"helmet_visor\", \\(([0-9.]+),'\n"
+        "    sub: 'box_beveled(\"helmet_visor\", ({v},'\n    values: [0.16, 0.22, 0.26]\n"
+        "  - id: pauldron_width\n    find: 'box_beveled\\(\"pauldron_cap_L\", \\(([0-9.]+),'\n"
+        "    sub: 'box_beveled(\"pauldron_cap_L\", ({v},'\n    values: [0.14, 0.24]\n",
         encoding="utf-8",
     )
     m_lines = [
@@ -127,15 +99,20 @@ def _ensure_fixture_recipes_root() -> Path:
     qdir = root / "quadruped" / "v1"
     qdir.mkdir(parents=True, exist_ok=True)
     (qdir / "manifest.yml").write_text(
-        "id: quadruped/v1\nscript: quadruped_pack.bd\nrig: rig_from_parts\nclips: [idle]\n"
+        "id: quadruped/v1\npipeline_mode: direct_mesh\nrig: direct_mesh_rigid\nmesh_blueprint: blueprint.yml\nclips: [idle]\n"
         "judge_questions:\n  - id: q1\n    view: three_quarter\n    q: Does it read cleanly?\n    want: 'yes'\n",
         encoding="utf-8",
     )
     (qdir / "improve.yml").write_text(
-        "version: 1\naxes:\n  - id: stride\n    find: 'amp=([0-9.]+)'\n    sub: 'amp={v}'\n    values: [0.7, 1.1]\n",
+        "version: 1\naxes:\n  - id: torso_len\n    find: 'length: ([0-9.]+)'\n    sub: 'length: {v}'\n    values: [0.7, 1.1]\n",
         encoding="utf-8",
     )
-    (qdir / "quadruped_pack.bd").write_text('skel = skeleton("Quad") | idle_breathe(amp=0.9)\n', encoding="utf-8")
+    (qdir / "blueprint.yml").write_text(
+        "version: 1\nasset: {name: quad, category: creature, units: m, up: Z, forward: +X, ground_z: 0.0}\n"
+        "materials: {coat: {preset: fur}}\n"
+        "parts:\n  - {name: torso, primitive: capsule, material: coat, length: 0.9, radius: 0.18, at: [0.0, 0.0, 0.6], rot: [0, 90, 0]}\n",
+        encoding="utf-8",
+    )
 
     _FIXTURE_RECIPES_ROOT = root
     return root
@@ -177,58 +154,48 @@ from providers import choose_judge, load_providers  # noqa: E402
 RECIPES = [_recipes_base("biped") / _latest_recipe("biped"), _recipes_base("quadruped") / _latest_recipe("quadruped")]
 run_improve.RECIPES = _recipes_base("biped")
 
-# A canned castle the fake author returns. Thin-walled so the interior oracle has
-# something to measure, and built like the horse pack (assembly → rig_from_parts
-# → clip → pack_clips → state_machine → lint) so it exercises the same operators
-# a real attempt would.
-CANNED_CASTLE = """// canned castle for the self-test
-keep = assembly()
-  | part_box("floor", size=(26.0, 26.0, 0.4), at=(0.0, 0.0, 0.0), color=(0.55, 0.55, 0.58))
-  | part_box("wall_n_l", size=(8.0, 0.4, 6.0), at=(-9.0, 12.8, 3.2), color=(0.78, 0.74, 0.68))
-  | part_box("wall_n_r", size=(8.0, 0.4, 6.0), at=(9.0, 12.8, 3.2), color=(0.78, 0.74, 0.68))
-  | part_box("wall_s", size=(26.0, 0.4, 6.0), at=(0.0, -12.8, 3.2), color=(0.78, 0.74, 0.68))
-  | part_box("wall_e", size=(0.4, 26.0, 6.0), at=(12.8, 0.0, 3.2), color=(0.78, 0.74, 0.68))
-  | part_box("wall_w", size=(0.4, 26.0, 6.0), at=(-12.8, 0.0, 3.2), color=(0.78, 0.74, 0.68))
-  | part_box("roof", size=(26.0, 26.0, 0.5), at=(0.0, 0.0, 6.4), color=(0.35, 0.30, 0.42))
-  | part_cyl("tower_nw", r=1.4, h=9.0, axis=z, at=(-11.0, 11.0, 4.5), color=(0.82, 0.80, 0.76))
-  | part_cyl("tower_ne", r=1.4, h=9.0, axis=z, at=(11.0, 11.0, 4.5), color=(0.82, 0.80, 0.76))
-  | part_cyl("tower_sw", r=1.4, h=9.0, axis=z, at=(-11.0, -11.0, 4.5), color=(0.82, 0.80, 0.76))
-  | part_cyl("tower_se", r=1.4, h=9.0, axis=z, at=(11.0, -11.0, 4.5), color=(0.82, 0.80, 0.76))
-  | part_cyl("spire_nw", r=0.9, h=2.6, axis=z, at=(-11.0, 11.0, 10.3), color=(0.55, 0.18, 0.20))
-  | part_cyl("spire_ne", r=0.9, h=2.6, axis=z, at=(11.0, 11.0, 10.3), color=(0.55, 0.18, 0.20))
-  | part_cyl("spire_sw", r=0.9, h=2.6, axis=z, at=(-11.0, -11.0, 10.3), color=(0.55, 0.18, 0.20))
-  | part_cyl("spire_se", r=0.9, h=2.6, axis=z, at=(11.0, -11.0, 10.3), color=(0.55, 0.18, 0.20))
-  | part_cyl("column_a", r=0.35, h=5.6, axis=z, at=(-3.0, -3.0, 3.0), color=(0.88, 0.86, 0.82))
-  | part_cyl("column_b", r=0.35, h=5.6, axis=z, at=(3.0, -3.0, 3.0), color=(0.88, 0.86, 0.82))
-  | part_box("dais", size=(8.0, 5.0, 0.6), at=(0.0, -6.0, 0.6), color=(0.62, 0.28, 0.16))
-  | part_box("banner", size=(0.1, 0.1, 3.0), at=(0.0, 12.6, 4.5), color=(0.18, 0.24, 0.62))
-
-castle = keep
-  | rig_from_parts(root="floor", name="castle", density=750.0)
-  | joint("j_tower_nw", parent="floor", child="tower_nw", type="fixed", anchor=(0.0, 0.0, 0.0))
-  | joint("j_tower_ne", parent="floor", child="tower_ne", type="fixed", anchor=(0.0, 0.0, 0.0))
-  | joint("j_tower_sw", parent="floor", child="tower_sw", type="fixed", anchor=(0.0, 0.0, 0.0))
-  | joint("j_tower_se", parent="floor", child="tower_se", type="fixed", anchor=(0.0, 0.0, 0.0))
-
-idle = castle
-  | animate(name="idle", duration=4.0, fps=30, loop=true)
-  | wind_sway(dir=(1.0, 0.0, 0.0), speed=6.0)
-  | lint(swept_collision=false)
-
-pack = pack_clips([idle])
-  | lint(swept_collision=false)
-"""
+# A canned castle blueprint JSON the fake author returns.
+CANNED_CASTLE = json.dumps({
+    "version": 1,
+    "asset": {"name": "castle", "category": "architecture", "units": "m", "up": "Z", "forward": "+X", "ground_z": 0.0},
+    "materials": {
+        "stone": {"preset": "rough_stone", "color": [0.76, 0.72, 0.66]},
+        "slate": {"preset": "dark_wood", "color": [0.35, 0.30, 0.42]},
+        "banner": {"preset": "matte_cloth", "color": [0.55, 0.18, 0.20]},
+    },
+    "parts": [
+        {"name": "floor", "primitive": "box", "material": "stone", "size": [26.0, 26.0, 0.4], "at": [0.0, 0.0, 0.2]},
+        {"name": "wall_n_l", "primitive": "box", "material": "stone", "size": [8.0, 0.4, 6.0], "at": [-9.0, 12.8, 3.2]},
+        {"name": "wall_n_r", "primitive": "box", "material": "stone", "size": [8.0, 0.4, 6.0], "at": [9.0, 12.8, 3.2]},
+        {"name": "wall_s", "primitive": "box", "material": "stone", "size": [26.0, 0.4, 6.0], "at": [0.0, -12.8, 3.2]},
+        {"name": "wall_e", "primitive": "box", "material": "stone", "size": [0.4, 26.0, 6.0], "at": [12.8, 0.0, 3.2]},
+        {"name": "wall_w", "primitive": "box", "material": "stone", "size": [0.4, 26.0, 6.0], "at": [-12.8, 0.0, 3.2]},
+        {"name": "roof", "primitive": "box", "material": "slate", "size": [26.0, 26.0, 0.5], "at": [0.0, 0.0, 6.4]},
+        {"name": "tower_nw", "primitive": "cylinder", "material": "stone", "radius": 1.4, "height": 9.0, "at": [-11.0, 11.0, 4.5]},
+        {"name": "tower_ne", "primitive": "cylinder", "material": "stone", "radius": 1.4, "height": 9.0, "at": [11.0, 11.0, 4.5]},
+        {"name": "tower_sw", "primitive": "cylinder", "material": "stone", "radius": 1.4, "height": 9.0, "at": [-11.0, -11.0, 4.5]},
+        {"name": "tower_se", "primitive": "cylinder", "material": "stone", "radius": 1.4, "height": 9.0, "at": [11.0, -11.0, 4.5]},
+        {"name": "spire_nw", "primitive": "cylinder", "material": "banner", "radius": 0.9, "height": 2.6, "at": [-11.0, 11.0, 10.3]},
+        {"name": "spire_ne", "primitive": "cylinder", "material": "banner", "radius": 0.9, "height": 2.6, "at": [11.0, 11.0, 10.3]},
+        {"name": "spire_sw", "primitive": "cylinder", "material": "banner", "radius": 0.9, "height": 2.6, "at": [-11.0, -11.0, 10.3]},
+        {"name": "spire_se", "primitive": "cylinder", "material": "banner", "radius": 0.9, "height": 2.6, "at": [11.0, -11.0, 10.3]},
+        {"name": "column_a", "primitive": "cylinder", "material": "stone", "radius": 0.35, "height": 5.6, "at": [-3.0, -3.0, 3.0]},
+        {"name": "column_b", "primitive": "cylinder", "material": "stone", "radius": 0.35, "height": 5.6, "at": [3.0, -3.0, 3.0]},
+        {"name": "dais", "primitive": "box", "material": "slate", "size": [8.0, 5.0, 0.6], "at": [0.0, -6.0, 0.6]},
+        {"name": "banner", "primitive": "box", "material": "banner", "size": [0.1, 0.1, 3.0], "at": [0.0, 12.6, 4.5]},
+    ],
+})
 
 
 def _echo_script(prompt: str) -> str:
-    """Pull the fenced script out of a rewrite prompt and change nothing but form."""
+    """Pull the fenced python block out of a rewrite prompt and change nothing but form."""
     import re
 
-    blocks = re.findall(r"```\n(.*?)```", prompt, re.S)
+    blocks = re.findall(r"```(?:python)?\n(.*?)```", prompt, re.S)
     if not blocks:
         return CANNED_CASTLE
     script = max(blocks, key=len)
-    return "// fake rewrite: unchanged behaviour\n" + script.rstrip() + "\n"
+    return "# fake rewrite: unchanged behaviour\n" + script.rstrip() + "\n"
 
 # Question text -> the answer the fake judge gives. The canary question appears
 # in both packs and must answer "no" or the chain is allowed to skip the provider.
@@ -258,10 +225,12 @@ class FakeJudge(BaseHTTPRequestHandler):
 
         # Order matters: the skill pack embeds canary and judge-question text
         # verbatim, so the stub discriminates on prompt SHAPE first, content second.
-        if "Write the castle script now" in text:
+        if "Write the castle blueprint JSON now" in text:
             answer = CANNED_CASTLE
-        elif "Current pack script:" in text:
+        elif "Current mesh.py:" in text:
             answer = _echo_script(text)
+        elif "Current blueprint" in text:
+            answer = CANNED_CASTLE
         elif "JSON only" in text:
             answer = '{"keep": ["base"], "changes": [], "continue": false}'
         elif "reply with the word: ok" in text:
@@ -395,11 +364,8 @@ def test_sweep_expansion(tmp: Path) -> None:
         axes = sweep.load_axes(recipe)
         assert axes, f"{recipe.name} declares no axes"
         manifest = yaml.safe_load((recipe / "manifest.yml").read_text(encoding="utf-8"))
-        script = recipe / manifest.get("script", "")
-        if not script.exists():
-            for p in sorted(recipe.glob("*.bd")):
-                script = p
-                break
+        mesh_rel, _ = sweep.resolve_mesh_source(manifest, recipe)
+        script = recipe / str(mesh_rel or "")
         expanded = sweep.expand_axes(script.read_text(encoding="utf-8"), axes)
         assert expanded, f"{recipe.name}/improve.yml matches nothing in {script.name}"
         names = [name for name, _, _ in expanded]
@@ -453,7 +419,7 @@ def test_castle_stage(tmp: Path, port: int) -> None:
     assert result.get("status") in ("judged", "rejected"), result
     assert isinstance(result.get("lessons"), list), "no lessons recorded"
     attempt = workdir / "castle"
-    assert (attempt / "castle.bd").exists(), "no castle script was written"
+    assert (attempt / "blueprint.yml").exists(), "no castle blueprint was written"
     assert (attempt / "manifest.yml").exists(), "no castle manifest was written"
     assert result.get("gate", {}).get("status") == "PASS", result.get("gate")
     score, breakdown = castle.score(
@@ -512,8 +478,8 @@ def test_unreachable_text_model_is_not_fatal(tmp: Path) -> None:
         else:
             raise AssertionError("a 404 body should have been an error")
 
-        script, why = rewrite_mod.propose("assembly()\n" * 8, {"rig": "rig_from_parts"},
-                                          [], model)
+        script, why = rewrite_mod.propose_mesh("def main():\n    pass\n", "", {"rig": "direct_mesh_rigid"},
+                                               [], model)
         assert script is None, "an unreachable model must produce no script"
         assert "unreachable" in why, why
     finally:
@@ -684,16 +650,19 @@ def test_rewrite_variants_are_written(tmp: Path) -> None:
     instead, and the rewrite path spent its first week producing duplicates.
     """
     recipe = RECIPES[0]
-    marker = "// rewritten by a model\n"
-    script = (recipe / "biped_pack.bd").read_text(encoding="utf-8")
+    mesh_rel, _ = sweep.resolve_mesh_source(
+        __import__("yaml").safe_load((recipe / "manifest.yml").read_text(encoding="utf-8")), recipe
+    )
+    marker = "# rewritten by a model\n"
+    script = (recipe / str(mesh_rel)).read_text(encoding="utf-8")
     written = sweep.build_variants(
         recipe, tmp / "variants", max_variants=1, include_axes=False,
-        rewrites=[("llm_test_0", marker + script, ["rewrite by a test model"])])
+        mesh_rewrites=[("llm_test_0", marker + script, ["rewrite by a test model"])])
     assert len(written) == 1, f"expected one variant, got {[v.name for v in written]}"
     variant = written[0]
     assert variant.name == "llm_test_0", variant.name
     assert variant.origin == "llm", variant.origin
-    body = (variant.recipe_dir / "biped_pack.bd").read_text(encoding="utf-8")
+    body = (variant.recipe_dir / str(mesh_rel)).read_text(encoding="utf-8")
     assert body.startswith(marker), "the model's script was not the one written"
     assert body != script, "the shipped script was copied over the rewrite"
     print("  rewrite variant written verbatim, grid expansion skipped")
@@ -809,7 +778,7 @@ def test_llm_repair_on_rejected_script(tmp: Path) -> None:
     import yaml
 
     state = {"calls": 0}
-    valid_script = (RECIPES[0] / "biped_pack.bd").read_text(encoding="utf-8")
+    valid_script = (RECIPES[0] / "mesh.py").read_text(encoding="utf-8")
 
     class RepairJudge(BaseHTTPRequestHandler):
         def log_message(self, *_args):
@@ -824,13 +793,12 @@ def test_llm_repair_on_rejected_script(tmp: Path) -> None:
             )
             if "reply with the word: ok" in text:
                 ans = "ok"
-            elif "Current pack script:" in text:
+            elif "Current mesh.py:" in text:
                 state["calls"] += 1
                 if state["calls"] == 1:
-                    # equip("helmet", ...) is guaranteed rejected by bonedry --strict.
-                    ans = valid_script.replace('equip("greatsword"', 'equip("helmet"')
+                    ans = valid_script.replace("def main():", "def main():\n    raise RuntimeError('intentional test failure for _repair_llm')")
                 else:
-                    ans = "// repaired\n" + valid_script
+                    ans = "# repaired\n" + valid_script
             elif "Is this a flat rectangular mechanical plate" in text or "rigid mechanical component" in text:
                 ans = "no"
             elif "How many arms" in text:
@@ -949,22 +917,20 @@ def test_meshkit_and_glb_graft(tmp: Path) -> None:
     print("  meshkit + glb_graft: sculpted 4 parts, 6 PBR textures restored cleanly")
 
 
-def test_parse_script_sanitizes_floats_and_prose() -> None:
+def test_parse_blueprint_strips_thoughts_and_fences() -> None:
     raw = (
-        "Sure! Here is the updated script:\n"
-        "hero_body = assembly()\n"
-        '  | part_box("x", size=(.5, -.25, 1.0), color=(0.2, 0.2, 0.2))\n'
-        'pack = pack_clips([idle])\n'
-        "  | lint(swept_collision=false)\n"
-        "\nHope this helps! Improved {geometry} @neck.\n"
+        "<think>planning geometry</think>\n"
+        "Sure! Here is the updated blueprint:\n"
+        "```json\n"
+        '{"version": 1, "asset": {"name": "hero", "up": "Z", "forward": "+X"}, "parts": [{"name": "torso", "primitive": "box", "size": [0.4, 0.3, 0.5], "at": [0, 0, 0.5]}]}\n'
+        "```\n"
+        "Hope this helps!\n"
     )
-    parsed = rewrite_mod.parse_script(raw)
-    want_start = "hero_body = assembly()"
-    assert parsed.startswith(want_start), parsed
-    assert "(0.5, -0.25, 1.0)" in parsed, parsed
-    assert "Hope this helps" not in parsed, parsed
-    assert "{" not in parsed and "@" not in parsed, parsed
-    print("  rewrite parse_script: strips prose and normalizes .5 -> 0.5 cleanly")
+    parsed = rewrite_mod.parse_blueprint(raw)
+    obj = json.loads(parsed)
+    assert obj["asset"]["name"] == "hero", obj
+    assert len(obj["parts"]) == 1, obj
+    print("  rewrite parse_blueprint: strips reasoning blocks and markdown fences cleanly")
 
 
 def test_judge_vision_capacity_retry(tmp: Path) -> None:
@@ -1338,9 +1304,9 @@ def test_socket_audit_critique_and_mesh_rewrite(tmp: Path) -> None:
         tm = providers_mod.TextModel(p, "m")
         b_latest_id = _latest_recipe("biped")
         b_latest_dir = _recipes_base("biped") / b_latest_id
-        manifest = {"id": b_latest_id, "rig": "skeleton_bind_skin", "script": "biped_pack.bd", "mesh_script": "mesh.py"}
+        manifest = {"id": b_latest_id, "pipeline_mode": "direct_mesh", "rig": "direct_mesh_rigid", "mesh_script": "mesh.py"}
         mesh_src = (b_latest_dir / "mesh.py").read_text(encoding="utf-8")
-        pack_src = (b_latest_dir / "biped_pack.bd").read_text(encoding="utf-8")
+        pack_src = ""
         code, why = rewrite_mod.propose_mesh(mesh_src, pack_src, manifest, [], tm, defects=crit["defects"])
         assert code is not None and "142.0" in code, (code, why)
 
@@ -1402,25 +1368,25 @@ def test_sync_readme_assets_promotes_winner(tmp: Path) -> None:
     readme_txt = (fake_repo / "README.md").read_text(encoding="utf-8")
     assert "`llm_mesh_0`" in readme_txt and "**promoted**" in readme_txt and "100.0" in readme_txt, readme_txt
 
-    # Verify apply_promoted_recipes updates only promoted recipe source files (.bd / mesh.py).
-    for rid, bd_body, mesh_body in [("biped/v4", "OLD_BD_V4", "OLD_MESH_V4"), ("biped/v2", "OLD_BD_V2", None)]:
+    # Verify apply_promoted_recipes updates only promoted recipe source files (blueprint.yml / mesh.py).
+    for rid, bp_body, mesh_body in [("biped/v4", "OLD_BP_V4", "OLD_MESH_V4"), ("biped/v2", "OLD_BP_V2", None)]:
         rdir = fake_repo / "recipes" / rid
         rdir.mkdir(parents=True, exist_ok=True)
-        man = {"id": rid, "script": "pack.bd"}
+        man = {"id": rid, "pipeline_mode": "direct_mesh", "mesh_blueprint": "blueprint.yml"}
         if mesh_body is not None:
             man["mesh_script"] = "mesh.py"
             (rdir / "mesh.py").write_text(mesh_body, encoding="utf-8")
         (rdir / "manifest.yml").write_text(yaml.safe_dump(man), encoding="utf-8")
-        (rdir / "pack.bd").write_text(bd_body, encoding="utf-8")
-    (b4 / "best" / "pack.bd").write_text("NEW_BD_V4", encoding="utf-8")
+        (rdir / "blueprint.yml").write_text(bp_body, encoding="utf-8")
+    (b4 / "best" / "blueprint.yml").write_text("NEW_BP_V4", encoding="utf-8")
     (b4 / "best" / "mesh.py").write_text("NEW_MESH_V4", encoding="utf-8")
-    (b2 / "best" / "pack.bd").write_text("SHOULD_NOT_COPY", encoding="utf-8")
+    (b2 / "best" / "blueprint.yml").write_text("SHOULD_NOT_COPY", encoding="utf-8")
 
     promoted_rids = sra.apply_promoted_recipes(imp, recipes=("biped/v2", "biped/v4"), repo_root=fake_repo)
     assert promoted_rids == ["biped/v4"], promoted_rids
-    assert (fake_repo / "recipes" / "biped" / "v4" / "pack.bd").read_text(encoding="utf-8") == "NEW_BD_V4"
+    assert (fake_repo / "recipes" / "biped" / "v4" / "blueprint.yml").read_text(encoding="utf-8") == "NEW_BP_V4"
     assert (fake_repo / "recipes" / "biped" / "v4" / "mesh.py").read_text(encoding="utf-8") == "NEW_MESH_V4"
-    assert (fake_repo / "recipes" / "biped" / "v2" / "pack.bd").read_text(encoding="utf-8") == "OLD_BD_V2"
+    assert (fake_repo / "recipes" / "biped" / "v2" / "blueprint.yml").read_text(encoding="utf-8") == "OLD_BP_V2"
 
     # Verify run_skill_cycle --reuse-packs merges pre-computed reports cleanly.
     import run_skill_cycle as rsc
@@ -1457,7 +1423,7 @@ def test_generic_asset_discovery_and_skill_feedback(tmp: Path) -> None:
     d1 = repo / "recipes" / "dragon" / "v1"
     d1.mkdir(parents=True, exist_ok=True)
     (d1 / "manifest.yml").write_text(yaml.safe_dump({
-        "id": "dragon/v1", "rig": "prop", "script": "dragon.bd",
+        "id": "dragon/v1", "pipeline_mode": "direct_mesh", "rig": "direct_mesh_rigid",
         "mesh_script": "mesh.py",
         "judge_questions": [{"id": "silhouette", "q": "looks like dragon?", "want": "yes"}],
     }), encoding="utf-8")
@@ -1509,20 +1475,20 @@ def test_generic_asset_discovery_and_skill_feedback(tmp: Path) -> None:
     assert (repo / "docs" / "assets" / "dragon_v1_turnaround.png").read_bytes() == b"DRAGON_TURNAROUND"
     assert (repo / "docs" / "assets" / "models" / "dragon_v1.glb").read_bytes() == b"DRAGON_GLB"
 
-    # 3. Lesson distillation + SKILL.md craft injection + generalized parse_script
+    # 3. Lesson distillation + SKILL.md craft injection + parse_blueprint
     lessons = skill_state.extract_lessons(json.loads((imp / "dragon_v1" / "report.json").read_text(encoding="utf-8")))
     assert any("dragon/v1" in l and "sculpted horned snout" in l for l in lessons), lessons
-    prompt_txt = rw.build_prompt(
-        "dragon = skeleton()\n  | pack_clips([])\n",
-        {"id": "dragon/v1", "rig": "prop"},
+    prompt_txt = rw.build_blueprint_prompt(
+        "version: 1\nasset: {name: dragon}\nparts: []\n",
+        "",
+        {"id": "dragon/v1", "rig": "direct_mesh_rigid"},
         [],
         skill_lessons="- thicken wing leading spars for silhouette contrast",
     )
     assert "Authoring Paid-Asset Quality" in prompt_txt or "SKILL.md" in prompt_txt, prompt_txt[:300]
     assert "thicken wing leading spars" in prompt_txt, prompt_txt
-    assert rw.required_tokens({"rig": "prop"}, "dragon = skeleton()\n| pack_clips([])") == ["pack_clips("]
-    parsed = rw.parse_script("Sure!\ndragon = skeleton()\n  | bone('root', head=(0,0,0), tail=(0,0,1))")
-    assert parsed.startswith("dragon = skeleton()"), parsed
+    parsed = rw.parse_blueprint('Sure!\n{"version": 1, "asset": {"name": "dragon"}, "parts": []}')
+    assert '"dragon"' in parsed, parsed
     print("  generic recipe discovery, dynamic showcase & skill-feedback loop: verified")
 
 
@@ -1535,52 +1501,42 @@ def test_multiround_llm_carryover_and_sweep_resilience(tmp: Path) -> None:
     import run_improve
     import sweep
 
-    # 1. Verify shipped biped/v2 (already promoted to scale=1.25) matches all axes and skips no-ops.
+    # 1. Verify fixture biped mesh.py matches all axes and skips no-ops.
     b2_dir = _recipes_base("biped") / _latest_recipe("biped")
-    b2_text = (b2_dir / "biped_pack.bd").read_text(encoding="utf-8")
+    b2_text = (b2_dir / "mesh.py").read_text(encoding="utf-8")
     axes = sweep.load_axes(b2_dir)
     expanded = sweep.expand_axes(b2_text, axes, grid=False)
     axis_ids_hit = {label.split("-", 1)[0] for label, _, _ in expanded}
-    assert "greatsword_scale" in axis_ids_hit, f"greatsword_scale dead on promoted biped/v2: {axis_ids_hit}"
+    assert "visor_width" in axis_ids_hit, f"visor_width dead on biped fixture: {axis_ids_hit}"
     assert all(new_txt != b2_text for _, new_txt, _ in expanded), "no-op sweep variant emitted"
     # Pairwise grid emits focused 2-axis combinations first.
-    grid_exp = sweep.expand_axes(b2_text, axes[:3], grid=True)
+    grid_exp = sweep.expand_axes(b2_text, axes[:2], grid=True)
     assert grid_exp and len(grid_exp[0][2]) == 2, f"expected pairwise first, got {grid_exp[:2]}"
 
     # 2. Verify Round 2 LLM variants get round-scoped names (never dropped by Round 1 skip set)
-    #    and preserve best_script + best_mesh_script overrides.
+    #    and consume mesh_text_override cleanly.
     rdir = tmp / "carry_recipe"
     rdir.mkdir(parents=True, exist_ok=True)
     (rdir / "manifest.yml").write_text(yaml.safe_dump({
-        "id": "mech/v1", "rig": "rig_from_parts", "script": "mech.bd", "mesh_script": "mesh.py",
+        "id": "mech/v1", "pipeline_mode": "direct_mesh", "rig": "direct_mesh_rigid", "mesh_script": "mesh.py",
     }), encoding="utf-8")
-    (rdir / "mech.bd").write_text(
-        'body = load("build/m.glb")\nrig = body | rig_from_parts(root="c") | pack_clips([])\n',
-        encoding="utf-8",
-    )
     (rdir / "mesh.py").write_text("def main():\n    # BASE_MESH\n    write_glb(None, None)\n", encoding="utf-8")
     manifest = yaml.safe_load((rdir / "manifest.yml").read_text(encoding="utf-8"))
+
+    seen_prompts: list[str] = []
 
     class _DummyModel:
         def __init__(self, model: str):
             self.model = model
         def complete(self, messages, **_kw):
-            sys_p = messages[0]["content"]
-            if "mesh.py" in sys_p:
-                return "\n".join([
-                    "from pathlib import Path",
-                    "# ROUND_MESH_EDIT",
-                    *[f"x_{i} = {i}" for i in range(18)],
-                    "def main():",
-                    "    write_glb(None, None)",
-                ])
-            return (
-                'body = load("build/m.glb")\n'
-                '// ROUND_BD_EDIT\n'
-                'rig = body\n'
-                '  | rig_from_parts(root="c")\n'
-                '  | pack_clips([])\n'
-            )
+            seen_prompts.append(messages[-1]["content"])
+            return "\n".join([
+                "from pathlib import Path",
+                "# ROUND_MESH_EDIT",
+                *[f"x_{i} = {i}" for i in range(18)],
+                "def main():",
+                "    write_glb(None, None)",
+            ])
 
     orig_tm = prov.text_models
     prov.text_models = lambda role="text", index=0, providers_path=None: [_DummyModel("fake/model-a")]
@@ -1592,20 +1548,16 @@ def test_multiround_llm_carryover_and_sweep_resilience(tmp: Path) -> None:
         )
         assert len(r1) == 2, f"expected 2 Round 1 variants, got {len(r1)}"
         tried = {"base"} | {v.name for v in r1}
+        seen_prompts.clear()
         r2 = run_improve._llm_variants(
             rdir, wd, manifest, [], max_new=2, skip=tried, notes=[],
             round_no=2,
-            base_text_override='body = load("build/m.glb")\n// BEST_R1_BD\nrig = body | rig_from_parts(root="c") | pack_clips([])\n',
             mesh_text_override="def main():\n    # BEST_R1_MESH\n    write_glb(None, None)\n",
             verbose=False, workers=1,
         )
         assert len(r2) == 2, f"Round 2 LLM variants were dropped! got {r2}"
         assert all(v.name.startswith("llm_r2_") for v in r2), [v.name for v in r2]
-        # The .bd rewrite variant keeps BEST_R1_MESH; the mesh.py rewrite variant keeps BEST_R1_BD.
-        bd_v = next(v for v in r2 if not v.mesh_script)
-        mesh_v = next(v for v in r2 if v.mesh_script)
-        assert "BEST_R1_MESH" in (bd_v.recipe_dir / "mesh.py").read_text(encoding="utf-8")
-        assert "BEST_R1_BD" in (mesh_v.recipe_dir / "mech.bd").read_text(encoding="utf-8")
+        assert seen_prompts and "BEST_R1_MESH" in seen_prompts[0]
     finally:
         prov.text_models = orig_tm
     print("  multi-round LLM carry-over & promotion-resilient sweep axes: verified")
@@ -1617,20 +1569,16 @@ def test_small_model_syntax_normalization_and_generic_benchmark(tmp: Path) -> No
     import rewrite as rw
 
     messy_small_model_reply = (
-        "Here is your improved drone script:\n"
-        "# build drone chassis\n"
-        'drone = assembly(\u201cdrone\u201d);\n'
-        '  | part_box("hull", size=(.8, .6, .3), at=(0.0, 0.0, .5));\n'
-        'idle = drone | animate(name="idle", duration=2.0, loop=True) | idle_breathe(amp=.3);\n'
-        'pack = pack_clips([idle]) | lint(swept_collision=False);\n'
+        "Here is your improved drone blueprint:\n"
+        "```json\n"
+        '{"version": 1, "asset": {"name": "drone", "up": "Z", "forward": "+X"}, '
+        '"materials": {"hull": {"preset": "brushed_steel"}}, '
+        '"parts": [{"name": "hull", "primitive": "box", "material": "hull", "size": [0.8, 0.6, 0.3], "at": [0.0, 0.0, 0.5]}]}\n'
+        "```\n"
         "Hope this helps!\n"
     )
-    cleaned = rw.parse_script(messy_small_model_reply)
-    assert cleaned.startswith("drone = assembly("), cleaned
-    assert "//" not in cleaned or "#" not in cleaned
-    assert "0.8" in cleaned and "0.6" in cleaned and "0.5" in cleaned and "0.3" in cleaned, cleaned
-    assert "loop=true" in cleaned and "swept_collision=false" in cleaned, cleaned
-    assert "True" not in cleaned and "False" not in cleaned and ";" not in cleaned, cleaned
+    cleaned = rw.parse_blueprint(messy_small_model_reply)
+    assert '"drone"' in cleaned and '"hull"' in cleaned, cleaned
     assert "Hope this helps" not in cleaned, cleaned
 
     # Generic graduation benchmark works for preset and custom arbitrary asset kinds.
@@ -1641,7 +1589,7 @@ def test_small_model_syntax_normalization_and_generic_benchmark(tmp: Path) -> No
 
     dest = castle.make_recipe(tmp / "bench_dragon", cleaned, "space_dragon/v1",
                               target="space_dragon", custom_brief="Build a winged sci-fi dragon.")
-    assert (dest / "space_dragon.bd").exists() and (dest / "manifest.yml").exists()
+    assert (dest / "blueprint.yml").exists() and (dest / "manifest.yml").exists()
     sc, bd = castle.score({"status": "PASS", "parts": 25}, {}, {
         "checks": [{"id": "subject_silhouette", "ok": True}, {"id": "layered_detail", "ok": True}]
     }, godot_interior=False)
@@ -1661,17 +1609,16 @@ def test_underscore_recipe_publish_renders_and_exit_code_precedence(tmp: Path) -
     rdir = repo / "recipes" / "space_marine" / "v1"
     rdir.mkdir(parents=True, exist_ok=True)
     (rdir / "manifest.yml").write_text(yaml.safe_dump({
-        "id": "space_marine/v1", "script": "marine.bd", "mesh_script": "mesh.py",
+        "id": "space_marine/v1", "pipeline_mode": "direct_mesh", "mesh_script": "mesh.py",
         "judge_questions": [{"id": "silhouette", "q": "looks like marine?", "want": "yes"}],
     }), encoding="utf-8")
-    (rdir / "marine.bd").write_text("base\n", encoding="utf-8")
     (rdir / "mesh.py").write_text("def main():\n    pass\n", encoding="utf-8")
 
     # Simulate workdir winner with renders/beauty.contact.png + shots/three_quarter.png
     wd = tmp / "u_wd"
     w_var = wd / "variants" / "llm_r2_m_0"
     (w_var / "out" / "renders" / "shots").mkdir(parents=True, exist_ok=True)
-    (w_var / "marine.bd").write_text("promoted_marine\n", encoding="utf-8")
+    (w_var / "mesh.py").write_text("def main():\n    # promoted\n    pass\n", encoding="utf-8")
     (w_var / "out" / "space_marine.glb").write_bytes(b"MARINE_GLB")
     (w_var / "out" / "space_marine.contact.png").write_bytes(b"RAW_WIREFRAME")
     (w_var / "out" / "renders" / "beauty.contact.png").write_bytes(b"BEAUTY_SHEET")
@@ -1769,12 +1716,12 @@ parts:
     rdir.mkdir(parents=True, exist_ok=True)
     manifest = {
         "id": "mech_sentinel/v1",
-        "script": "pack.bd",
+        "pipeline_mode": "direct_mesh",
+        "mesh_blueprint": "blueprint.yml",
         "exports": ["out/mech.glb"],
         "judge_questions": [{"id": "sil", "question": "Does the silhouette read cleanly?"}],
     }
     (rdir / "manifest.yml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
-    (rdir / "pack.bd").write_text("load(\"build/mesh.glb\")", encoding="utf-8")
     (rdir / "blueprint.yml").write_text(bp_good, encoding="utf-8")
 
     rel, is_bp = sweep.resolve_mesh_source(manifest, rdir)
@@ -1788,7 +1735,6 @@ parts:
     best_dir.mkdir(parents=True, exist_ok=True)
     bp_improved = bp_good.replace("r: 0.075", "r: 0.085")
     (best_dir / "blueprint.yml").write_text(bp_improved, encoding="utf-8")
-    (best_dir / "pack.bd").write_text("load(\"build/mesh.glb\")", encoding="utf-8")
     (best_dir / "mech_sentinel.glb").write_bytes(b"glTF" + b"\x00" * 32)
     (imp_dir / "mech_sentinel_v1" / "report.json").write_text(
         json.dumps({
@@ -2031,7 +1977,7 @@ def test_generic_part_by_part_hillclimb_and_locking(tmp: Path) -> None:
     import rewrite as rw
     import sync_readme_assets
 
-    # 1. Zero-hardcoding dynamic discovery across blueprint, Python mesh.py, and .bd
+    # 1. Zero-hardcoding dynamic discovery across blueprint and Python mesh.py
     mech_bp = yaml.safe_dump({
         "name": "scout_mech",
         "parts": [
@@ -2052,13 +1998,6 @@ def build_hydraulic_claw():
 """
     py_parts = part_climb.discover_parts(mesh_text=py_mesh, is_blueprint=False)
     assert "reactor_core" in py_parts and "hydraulic_claw" in py_parts, py_parts
-
-    bd_src = """
-part_turret(size=0.4)
-equip("antenna_mast", bone="head")
-"""
-    bd_parts = part_climb.discover_parts(pack_text=bd_src)
-    assert "turret" in bd_parts and "antenna_mast" in bd_parts, bd_parts
 
     # 2. Ledger scoring, automatic locking at >=98 with 0 major defects, and focus selection
     crit1 = {
@@ -2086,7 +2025,7 @@ equip("antenna_mast", bone="head")
     reloaded = part_climb.load_ledger(ledger_path)
     assert reloaded["visor_array"]["locked"] is True and reloaded["plasma_cannon"]["score"] == 94.0
 
-    # 3. Mechanical hard lock enforcement: blueprint, Python AST, and .bd
+    # 3. Mechanical hard lock enforcement: blueprint and Python AST
     mutated_bp = yaml.safe_dump({
         "name": "scout_mech",
         "parts": [
@@ -2119,16 +2058,7 @@ def build_hydraulic_claw():
     assert '"rings": 8' in enforced_py
     assert '"prongs": 4' in enforced_py
 
-    mutated_bd = """
-part_turret(size=9.9)
-equip("antenna_mast", bone="head", height=2.5)
-"""
-    enforced_bd, restored_bd = part_climb.enforce_locked_parts(
-        bd_src, mutated_bd, ["turret"], kind="bd",
-    )
-    assert restored_bd == ["turret"], restored_bd
-    assert "part_turret(size=0.4)" in enforced_bd
-    assert "height=2.5" in enforced_bd
+
 
     # 4. Progress evaluation: focus gain vs locked regression
     crit_better = {
@@ -2160,18 +2090,16 @@ equip("antenna_mast", bone="head", height=2.5)
     assert "visor_array" in prog_bad["locked_regressed"], prog_bad
 
     # 5. Rewriter prompts include part_directive & publish/sync persist parts_state.json
-    dummy_manifest = {"id": "mech/v1", "script": "pack.bd", "judge_questions": []}
+    dummy_manifest = {"id": "mech/v1", "mesh_blueprint": "blueprint.yml", "judge_questions": []}
     for prompt_txt in (
-        rw.build_prompt(bd_src, dummy_manifest, [], part_directive=directive),
-        rw.build_mesh_prompt(py_mesh, bd_src, dummy_manifest, [], part_directive=directive),
-        rw.build_blueprint_prompt(mech_bp, bd_src, dummy_manifest, [], part_directive=directive),
+        rw.build_mesh_prompt(py_mesh, "", dummy_manifest, [], part_directive=directive),
+        rw.build_blueprint_prompt(mech_bp, "", dummy_manifest, [], part_directive=directive),
     ):
         assert "PART-BY-PART HILL-CLIMBING" in prompt_txt and "plasma_cannon" in prompt_txt
 
     work = tmp / "part_pub_work"
     vdir = work / "variants" / "cand1"
     vdir.mkdir(parents=True, exist_ok=True)
-    (vdir / "pack.bd").write_text(bd_src, encoding="utf-8")
     (vdir / "out").mkdir(parents=True, exist_ok=True)
     (vdir / "out" / "mech.glb").write_bytes(b"glTF\x02\x00\x00\x00")
     improve_out = tmp / "part_improve_out"
@@ -2192,8 +2120,8 @@ equip("antenna_mast", bone="head", height=2.5)
     assert (pub_dest / "best" / "parts_state.json").exists()
     fake_repo = tmp / "fake_repo_parts"
     (fake_repo / "recipes" / "mech" / "v1").mkdir(parents=True, exist_ok=True)
-    (fake_repo / "recipes" / "mech" / "v1" / "manifest.yml").write_text("id: mech/v1\nscript: pack.bd\n", encoding="utf-8")
-    (fake_repo / "recipes" / "mech" / "v1" / "pack.bd").write_text("old\n", encoding="utf-8")
+    (fake_repo / "recipes" / "mech" / "v1" / "manifest.yml").write_text("id: mech/v1\npipeline_mode: direct_mesh\nmesh_blueprint: blueprint.yml\n", encoding="utf-8")
+    (fake_repo / "recipes" / "mech" / "v1" / "blueprint.yml").write_text("version: 1\nparts: []\n", encoding="utf-8")
     applied = sync_readme_assets.apply_promoted_recipes(improve_out, repo_root=fake_repo)
     assert applied == ["mech/v1"], applied
     assert (fake_repo / "recipes" / "mech" / "v1" / "parts_state.json").exists()
@@ -2399,7 +2327,7 @@ def test_sculta_smoothing_seam_welding_and_readme_tables(tmp: Path) -> None:
 
 
 def test_fallback_uv_synthesis_for_engine_props_and_ci_vision_pool(tmp: Path) -> None:
-    """Verify glb_graft synthesizes TEXCOORD_0 + TANGENT on engine props (greatsword/cloth) and pure .bd GLBs."""
+    """Verify glb_graft synthesizes TEXCOORD_0 + TANGENT on engine props and direct_mesh GLBs."""
     import meshkit
     import glb_graft
 
@@ -2429,7 +2357,7 @@ def test_fallback_uv_synthesis_for_engine_props_and_ci_vision_pool(tmp: Path) ->
     assert "TEXCOORD_0" in attrs2 and "TANGENT" in attrs2, attrs2
     assert tr2 == [(0x58545241, b"TEST")], tr2
 
-    # 2. ensure_uvs_glb synthesizes UVs + tangents on pure .bd GLB (no source_glb)
+    # 2. ensure_uvs_glb synthesizes UVs + tangents on untextured GLB (no source_glb)
     pure_glb = tmp / "pure_bd.glb"
     meshkit.write_glb(asm_t, pure_glb)
     doc_p, bin_p, _ = meshkit.load_glb(pure_glb)
@@ -2515,12 +2443,11 @@ def test_critic_suggestions_feed_round1_rewrites_and_cloud_outage_fallback():
     q_merged = ri.quality_score(verdict, 4, 4, craftsmanship_score=80.0, defects=r1_defects)
     assert q_vlm_only == q_merged, f"kit_critic/score_hint double-penalized: {q_vlm_only} vs {q_merged}"
 
-    # Prompts for .bd, mesh.py, and blueprint must explicitly include kit_critic issue + FIX hint
-    manifest = {"id": "biped/v4", "rig": "biped"}
+    # Prompts for mesh.py and blueprint must explicitly include kit_critic issue + FIX hint
+    manifest = {"id": "biped/v4", "rig": "direct_mesh_rigid"}
     for prompt in (
-        rw.build_prompt("rig('biped')\n", manifest, [], defects=r1_defects),
-        rw.build_mesh_prompt("def main(): pass\n", "rig('biped')\n", manifest, [], defects=r1_defects),
-        rw.build_blueprint_prompt("version: 1\nasset: {name: x}\nparts: []\n", "rig('biped')\n", manifest, [], defects=r1_defects),
+        rw.build_mesh_prompt("def main(): pass\n", "", manifest, [], defects=r1_defects),
+        rw.build_blueprint_prompt("version: 1\nasset: {name: x}\nparts: []\n", "", manifest, [], defects=r1_defects),
     ):
         assert "[kit_critic/major]" in prompt, prompt
         assert "seat pauldron_L at=[0.0, 0.22, 1.38]" in prompt, prompt
@@ -2655,16 +2582,16 @@ def test_run_skill_cycle_root_fix_and_rolling_version_buffer(tmp: Path):
     for v in ("v1", "v2", "v3", "v4"):
         rdir = repo / "recipes" / "biped" / v
         rdir.mkdir(parents=True)
-        (rdir / "manifest.yml").write_text(f"# header comment\nid: biped/{v}\nscript: pack.bd\nmesh_script: mesh.py\n", encoding="utf-8")
+        (rdir / "manifest.yml").write_text(f"# header comment\nid: biped/{v}\npipeline_mode: direct_mesh\nmesh_blueprint: blueprint.yml\nmesh_script: mesh.py\n", encoding="utf-8")
         (rdir / "improve.yml").write_text("axes: []\n", encoding="utf-8")
-        (rdir / "pack.bd").write_text(f"BD_{v}", encoding="utf-8")
+        (rdir / "blueprint.yml").write_text(f"BP_{v}", encoding="utf-8")
         (rdir / "mesh.py").write_text(f"MESH_{v}", encoding="utf-8")
 
     imp1 = tmp / "imp_v4"
     b4 = imp1 / "biped_v4"
     (b4 / "best").mkdir(parents=True)
     (b4 / "best" / "biped.glb").write_bytes(b"glTF" + b"\x00" * 32)
-    (b4 / "best" / "pack.bd").write_text("BD_V5_WINNER", encoding="utf-8")
+    (b4 / "best" / "blueprint.yml").write_text("BP_V5_WINNER", encoding="utf-8")
     (b4 / "best" / "mesh.py").write_text("MESH_V5_WINNER", encoding="utf-8")
     (b4 / "report.json").write_text(json.dumps({
         "recipe": "biped/v4", "promoted": True, "winner": "llm_r1",
@@ -2675,8 +2602,8 @@ def test_run_skill_cycle_root_fix_and_rolling_version_buffer(tmp: Path):
     assert promoted1 == ["biped/v5"], promoted1
     vers_after_1 = sorted(p.name for p in (repo / "recipes" / "biped").iterdir() if p.is_dir())
     assert vers_after_1 == ["v4", "v5"], f"expected rolling buffer [v4, v5], got {vers_after_1}"
-    assert (repo / "recipes" / "biped" / "v4" / "pack.bd").read_text(encoding="utf-8") == "BD_v4"
-    assert (repo / "recipes" / "biped" / "v5" / "pack.bd").read_text(encoding="utf-8") == "BD_V5_WINNER"
+    assert (repo / "recipes" / "biped" / "v4" / "blueprint.yml").read_text(encoding="utf-8") == "BP_v4"
+    assert (repo / "recipes" / "biped" / "v5" / "blueprint.yml").read_text(encoding="utf-8") == "BP_V5_WINNER"
     assert (repo / "recipes" / "biped" / "v5" / "mesh.py").read_text(encoding="utf-8") == "MESH_V5_WINNER"
     m5 = yaml.safe_load((repo / "recipes" / "biped" / "v5" / "manifest.yml").read_text(encoding="utf-8"))
     assert m5["id"] == "biped/v5", m5
@@ -2685,7 +2612,7 @@ def test_run_skill_cycle_root_fix_and_rolling_version_buffer(tmp: Path):
     b5 = imp2 / "biped_v5"
     (b5 / "best").mkdir(parents=True)
     (b5 / "best" / "biped.glb").write_bytes(b"glTF" + b"\x00" * 32)
-    (b5 / "best" / "pack.bd").write_text("BD_V6_WINNER", encoding="utf-8")
+    (b5 / "best" / "blueprint.yml").write_text("BP_V6_WINNER", encoding="utf-8")
     (b5 / "best" / "mesh.py").write_text("MESH_V5_WINNER", encoding="utf-8")
     (b5 / "report.json").write_text(json.dumps({
         "recipe": "biped/v5", "promoted": True, "winner": "llm_r2",
@@ -2695,14 +2622,14 @@ def test_run_skill_cycle_root_fix_and_rolling_version_buffer(tmp: Path):
     assert promoted2 == ["biped/v6"], promoted2
     vers_after_2 = sorted(p.name for p in (repo / "recipes" / "biped").iterdir() if p.is_dir())
     assert vers_after_2 == ["v5", "v6"], f"expected rolling buffer [v5, v6], got {vers_after_2}"
-    assert (repo / "recipes" / "biped" / "v5" / "pack.bd").read_text(encoding="utf-8") == "BD_V5_WINNER"
-    assert (repo / "recipes" / "biped" / "v6" / "pack.bd").read_text(encoding="utf-8") == "BD_V6_WINNER"
+    assert (repo / "recipes" / "biped" / "v5" / "blueprint.yml").read_text(encoding="utf-8") == "BP_V5_WINNER"
+    assert (repo / "recipes" / "biped" / "v6" / "blueprint.yml").read_text(encoding="utf-8") == "BP_V6_WINNER"
 
     imp3 = tmp / "imp_v6_noop"
     b6 = imp3 / "biped_v6"
     (b6 / "best").mkdir(parents=True)
     (b6 / "best" / "biped.glb").write_bytes(b"glTF" + b"\x00" * 32)
-    (b6 / "best" / "pack.bd").write_text("BD_V6_WINNER", encoding="utf-8")
+    (b6 / "best" / "blueprint.yml").write_text("BP_V6_WINNER", encoding="utf-8")
     (b6 / "best" / "mesh.py").write_text("MESH_V5_WINNER", encoding="utf-8")
     (b6 / "report.json").write_text(json.dumps({
         "recipe": "biped/v6", "promoted": True, "winner": "noop",
@@ -2848,76 +2775,43 @@ def test_per_component_99_lock_plus1_and_n_component_merge(tmp: Path) -> None:
     assert run_improve.resolve_recipe_selector(k0_latest) == k0_latest
     assert run_improve.resolve_recipe_selector(k0_latest.replace("/", "_")) == k0_latest
     assert run_improve.resolve_recipe_selector(k0) == k0_latest
-    assert "`" not in rewrite_mod.parse_script("```bd\nh = assembly()\n```\n")
-    assert "`" not in rewrite_mod.parse_script("h = assembly()\n  | part_box(\"a\")\n```\n")
+    assert "`" not in rewrite_mod.parse_blueprint('```json\n{"version": 1, "parts": []}\n```\n')
+    assert "`" not in rewrite_mod.parse_python("```python\ndef main():\n    pass\n```\n")
     print("OK per-component >=99 lock, +1 incremental gains (95->96), n-component merge, and recipe selector")
 
 
 
 def test_castle_bd_syntax_sanitizer_and_repair_rotation(tmp: Path) -> None:
-    """Verify .bd syntax sanitization for trailing dots / numbered prose and castle repair retry with previous_script."""
-    raw = """```bd
-1. Build the stone floor
-keep = assembly()
-  | part_box("floor", size=(26., .5, 12.), at=(0., -.5, 0.))
-...
-  | pack_clips(["idle"]) | lint(swept_collision=False);
-```
-"""
-    cleaned = rewrite_mod.parse_script(raw)
-    assert "// 1. Build the stone floor" in cleaned, cleaned
-    assert "// ..." in cleaned, cleaned
-    assert "size=(26.0, 0.5, 12.0)" in cleaned, cleaned
-    assert "at=(0.0, -0.5, 0.0)" in cleaned, cleaned
-    assert "swept_collision=false)" in cleaned and ";" not in cleaned, cleaned
-    assert "`" not in cleaned, cleaned
+    """Verify castle JSON blueprint fence sanitization and repair retry with previous_script."""
+    import castle
+    import rewrite as rewrite_mod
 
-    # Verify castle.author includes previous_script in the repair prompt
+    cleaned = rewrite_mod.parse_blueprint(f"<think>drafting</think>\n```json\n{CANNED_CASTLE}\n```\n")
+    assert '"parts"' in cleaned and "`" not in cleaned and "<think>" not in cleaned, cleaned
+
     captured: list[str] = []
 
     class FakeModel:
-        def __init__(self, name: str, reply: str) -> None:
-            self.model = name
-            self._reply = reply
+        def __init__(self, model: str, reply: str):
+            self.model = model
+            self.reply = reply
+            self.provider = None
 
-        def complete(self, messages):
+        def complete(self, messages, **_kw):
             captured.append(messages[-1]["content"])
-            return self._reply
+            return self.reply
 
-    fm = FakeModel("fake/repair-model", CANNED_CASTLE)
+    fm = FakeModel("fake/repair-castle", CANNED_CASTLE)
+    bad_bp = '{"version": 1, "parts": []}'
     repaired, why = castle.author(
         fm,
-        repair_error="eval failed rc=1: error: unexpected character '.' in DSL",
-        previous_script='keep = assembly()\n  | part_box("floor", size=(26., 1., 1.))',
+        repair_error="sculpt failed rc=1: parts array is empty",
+        previous_script=bad_bp,
     )
     assert repaired is not None and why == "ok", (repaired, why)
-    assert captured and "size=(26., 1., 1.)" in captured[0], captured
-    assert "unexpected character '.' in DSL" in captured[0], captured
-
-    # Verify tuple-kwarg bracket normalization + line-level expected-']' diagnostics
-    bracketed = (
-        'keep = assembly()\n'
-        '  | part_box("floor", size=[w + 1.0, 26.0, 0.4], at=[-w / 2.0, 0.0, 0.0])\n'
-        'pack = pack_clips([idle]) | lint(swept_collision=false)'
-    )
-    conv = rewrite_mod.parse_script(bracketed)
-    assert "size=(w + 1.0, 26.0, 0.4)" in conv and "at=(-w / 2.0, 0.0, 0.0)" in conv, conv
-    assert "pack_clips([idle])" in conv, conv
-    assert rewrite_mod.diagnose_bd_syntax(CANNED_CASTLE) == []
-    bad_list = 'keep = assembly()\npack = pack_clips([idle | wind_sway(speed=0.5)])'
-    diags = rewrite_mod.diagnose_bd_syntax(bad_list)
-    assert diags and "line 2:" in diags[0] and "expected ']'" in diags[0], diags
-    captured.clear()
-    fm_br = FakeModel("fake/repair-bracket", CANNED_CASTLE)
-    repaired_br, why_br = castle.author(
-        fm_br,
-        repair_error="eval failed rc=1: error: expected ']'",
-        previous_script=bad_list,
-    )
-    assert repaired_br is not None and why_br == "ok", (repaired_br, why_br)
-    assert captured and "line 2:" in captured[0] and "wind_sway" in captured[0], captured
-    print("OK castle .bd syntax sanitizer & repair prompt with previous_script")
-
+    assert captured and '"parts": []' in captured[0], captured
+    assert "parts array is empty" in captured[0], captured
+    print("OK castle blueprint sanitizer & repair prompt with previous_script")
 
 
 def test_flow_a_auto_scaffold_and_skill_evolution(tmp: Path) -> None:
@@ -3048,13 +2942,9 @@ parts:
     assert res["status"] == "ok" and res["recipe"] == "cat/v1"
     assert res["archetype"] == "quadruped"
     assert (cat_dir / "blueprint.yml").is_file()
-    assert (cat_dir / "cat_pack.bd").is_file()
+    assert not (cat_dir / "cat_pack.bd").exists()
     assert (cat_dir / "manifest.yml").is_file()
     assert (cat_dir / "improve.yml").is_file()
-    bd_txt = (cat_dir / "cat_pack.bd").read_text(encoding="utf-8")
-    assert 'load("build/cat_mesh.glb")' in bd_txt
-    assert 'quadruped_gait("trot"' in bd_txt
-    assert 'bind_skin(mesh="asset_body"' in bd_txt
     assert "Previous blueprint draft failed" in m2.prompts[0] or "invalid YAML" in m2.prompts[0]
     man = yaml.safe_load((cat_dir / "manifest.yml").read_text(encoding="utf-8"))
     assert man["id"] == "cat/v1" and man["mesh_blueprint"] == "blueprint.yml"
@@ -3079,7 +2969,7 @@ parts:
     # 5. sync_readme_assets --include-scaffolded + cross-asset skill evolution into SKILL.md
     fake_repo = tmp / "fake_repo_flow_a"
     (fake_repo / "recipes" / "cat" / "v1").mkdir(parents=True, exist_ok=True)
-    for fn in ("blueprint.yml", "cat_pack.bd", "manifest.yml", "improve.yml"):
+    for fn in ("blueprint.yml", "manifest.yml", "improve.yml"):
         shutil.copy2(cat_dir / fn, fake_repo / "recipes" / "cat" / "v1" / fn)
     (fake_repo / "README.md").write_text(
         f"# Demo\n{sync_readme_assets.START_MARK}\nold\n{sync_readme_assets.END_MARK}\n",
@@ -3225,12 +3115,11 @@ def test_gemma_nemotron_step5_routing_and_blueprint_loft_grounding(tmp: Path) ->
     # 3. _llm_variants focuses on blueprint.yml for Blueprint recipes and rotates past unreachable primary model
     rdir = tmp / "bp_fallback_recipe"
     rdir.mkdir(parents=True, exist_ok=True)
-    (rdir / "pack.bd").write_text("rig \"bp\" {\n  bone \"root\" at [0,0,0] -> [0,0,0.2]\n}\n", encoding="utf-8")
     (rdir / "blueprint.yml").write_text(yaml.safe_dump(norm, sort_keys=False), encoding="utf-8")
     manifest = {
         "id": "cat_test/v1",
         "kind": "cat_test",
-        "script": "pack.bd",
+        "pipeline_mode": "direct_mesh",
         "mesh_blueprint": "blueprint.yml",
         "material_class": "fur",
     }
@@ -3244,7 +3133,6 @@ def test_gemma_nemotron_step5_routing_and_blueprint_loft_grounding(tmp: Path) ->
     called_models: list[str] = []
     orig_text_models = prov_mod.text_models
     orig_propose_bp = rw_mod.propose_blueprint
-    orig_propose_bd = rw_mod.propose
     try:
         prov_mod.text_models = lambda *a, **kw: [m_step, m_gemma]
         def fake_propose_bp(mesh_text, base_text, mfest, fails, model, **kw):
@@ -3253,7 +3141,6 @@ def test_gemma_nemotron_step5_routing_and_blueprint_loft_grounding(tmp: Path) ->
                 return None, "model unreachable (stepfun-ai/step-5-preview): curl exited 28"
             return mesh_text + "# improved by gemma-local\n", "gemma-local ok"
         rw_mod.propose_blueprint = fake_propose_bp
-        rw_mod.propose = lambda *a, **kw: (_ for _ in ()).throw(AssertionError("should edit blueprint.yml, not .bd"))
 
         variants = ri_mod._llm_variants(
             rdir, tmp / "bp_fallback_work", manifest,
@@ -3266,7 +3153,6 @@ def test_gemma_nemotron_step5_routing_and_blueprint_loft_grounding(tmp: Path) ->
     finally:
         prov_mod.text_models = orig_text_models
         rw_mod.propose_blueprint = orig_propose_bp
-        rw_mod.propose = orig_propose_bd
 
     # 4. Strict JSON blueprint extraction: strips thoughts/prose/colons/trailing commas & handles 1-line JSON
     noisy_reply = (
@@ -4561,7 +4447,6 @@ def test_global_stream_timeout_partial_bytes_rescue_all_workflows() -> None:
     assert rescued_json and '"TailDog"' in rescued_json, f"tail rescue failed: {src}"
     assert seen_snippets and '"TailDog"' in seen_snippets[0], "30/68 head/tail slice must preserve tail JSON!"
 
-    # 3. rewrite.propose() (BoneDry .bd) rescues ProviderError(partial_text=...)
     class _TimeoutStep5:
         model = "stepfun-ai/step-5-preview"
         id = "nvidia:stepfun-ai/step-5-preview"
@@ -4569,42 +4454,19 @@ def test_global_stream_timeout_partial_bytes_rescue_all_workflows() -> None:
         def complete(self, messages, **_kw):
             raise prov.ProviderError(
                 "stepfun-ai/step-5-preview unreachable: curl exited 28: timed out with 1113445 bytes received",
-                partial_text="Thinking... skeleton hero\nbone root (0,0,0) -> (0,0.5,0)\nbone spine parent root -> (0,1.0,0)\nmesh body\n# truncated mid-stream",
+                partial_text='Thinking... {"version": 1, "asset": {"name": "hero"}, "parts": [{"name": "spine"',
             )
 
-    class _FastBdFormatter:
+    class _FastBpFormatter:
         model = "mistralai/mistral-small-4-119b-2603"
         id = "nvidia:mistralai/mistral-small-4-119b-2603"
         provider = None
         def complete(self, messages, **_kw):
-            return (
-                "```bonedry\n"
-                "hero = assembly(\"Hero\")\n"
-                "root = part_box(0.4, 0.4, 0.5)\n"
-                "spine = part_box(0.35, 0.35, 0.6)\n"
-                "chest = part_box(0.5, 0.35, 0.5)\n"
-                "head = part_sphere(0.22)\n"
-                "tower_nw = part_cylinder(0.8, 5.0)\n"
-                "tower_ne = part_cylinder(0.8, 5.0)\n"
-                "tower_sw = part_cylinder(0.8, 5.0)\n"
-                "tower_se = part_cylinder(0.8, 5.0)\n"
-                "keep = assembly(\"Keep\")\n"
-                "pack_clips(keep, \"out.glb\")\n"
-                "```"
-            )
+            return CANNED_CASTLE
 
-    orig_bd = "skeleton hero\n  bone root 0 0 0 -> 0 0.5 0\nexport glb out.glb\n"
+    orig_bd = ""
     manifest = {"name": "Hero", "id": "hero/v1", "archetype": "humanoid"}
     failures = [{"id": "spine", "question": "Does hero have a spine?", "got": "no", "want": "yes"}]
-    bd_text, bd_reason = rw.propose(
-        orig_bd,
-        manifest,
-        failures,
-        _TimeoutStep5(),
-        rescue_models=[_TimeoutStep5(), _FastBdFormatter()],
-    )
-    assert bd_text is not None and "spine = part_box" in bd_text, f"rewrite.propose failed rescue: {bd_reason}"
-    assert "rescued" in bd_reason, f"expected rescued note in reason: {bd_reason}"
 
     # 4. rewrite.propose_mesh() (Python mesh.py) rescues ProviderError(partial_text=...)
     class _FastPyFormatter:
@@ -4653,9 +4515,9 @@ def test_global_stream_timeout_partial_bytes_rescue_all_workflows() -> None:
         _TimeoutStep5(),
         target="castle",
         custom_brief="medieval stone castle",
-        rescue_models=[_TimeoutStep5(), _FastBdFormatter()],
+        rescue_models=[_TimeoutStep5(), _FastBpFormatter()],
     )
-    assert castle_text is not None and "spine = part_box" in castle_text, f"castle.author failed rescue: {castle_reason}"
+    assert castle_text is not None and "wall_n_l" in castle_text, f"castle.author failed rescue: {castle_reason}"
 
     # 6. decide.explain(), arbitrate_promotion(), triage() rescue via _ACTIVE_TEXT_MODELS automatically
     class _FastDecideFormatter:
@@ -4745,13 +4607,13 @@ def test_audit_50_point_hardening(tmp: Path) -> None:
     low_repo = tmp / "low_q_repo"
     (low_repo / "recipes" / "dragon" / "v2").mkdir(parents=True)
     (low_repo / "recipes" / "dragon" / "v2" / "manifest.yml").write_text(
-        "id: dragon/v2\nscript: pack.bd\n", encoding="utf-8"
+        "id: dragon/v2\npipeline_mode: direct_mesh\nmesh_blueprint: blueprint.yml\n", encoding="utf-8"
     )
-    (low_repo / "recipes" / "dragon" / "v2" / "pack.bd").write_text("OLD", encoding="utf-8")
+    (low_repo / "recipes" / "dragon" / "v2" / "blueprint.yml").write_text("OLD", encoding="utf-8")
     low_imp = tmp / "low_imp"
     (low_imp / "dragon_v2" / "best").mkdir(parents=True)
     (low_imp / "dragon_v2" / "best" / "dragon.glb").write_bytes(b"glTF" + b"\x00" * 32)
-    (low_imp / "dragon_v2" / "best" / "pack.bd").write_text("NEW_LOW", encoding="utf-8")
+    (low_imp / "dragon_v2" / "best" / "blueprint.yml").write_text("NEW_LOW", encoding="utf-8")
     (low_imp / "dragon_v2" / "report.json").write_text(json.dumps({
         "recipe": "dragon/v2",
         "promoted": True,
@@ -5391,7 +5253,7 @@ def test_biped_anti_oscillation_surgical_mesh_patch_and_readme_hero(tmp: Path) -
     )
     if biped_vers:
         biped_mesh_txt = biped_vers[-1].read_text(encoding="utf-8")
-        biped_bd_txt = (biped_vers[-1].parent / "biped_pack.bd").read_text(encoding="utf-8")
+        biped_bd_txt = ""
     else:
         padding = "\n".join(f"# procedural detail layer {k:03d}: sculpted bevel and silhouette curvature" for k in range(80))
         biped_mesh_txt = (
@@ -5404,8 +5266,8 @@ def test_biped_anti_oscillation_surgical_mesh_patch_and_readme_hero(tmp: Path) -
             "    write_glb(asm, 'out.glb')\n"
             f"{padding}\n"
         )
-        biped_bd_txt = 'skeleton "Armature"\n'
-    manifest = {"id": "biped/v11", "script": "biped_pack.bd", "mesh_script": "mesh.py", "rig": "skeleton_bind_skin"}
+        biped_bd_txt = ""
+    manifest = {"id": "biped/v11", "pipeline_mode": "direct_mesh", "mesh_script": "mesh.py", "rig": "direct_mesh_rigid"}
 
     prompt = rw.build_mesh_prompt(
         biped_mesh_txt, biped_bd_txt, manifest, [],
@@ -5449,22 +5311,22 @@ def test_biped_anti_oscillation_surgical_mesh_patch_and_readme_hero(tmp: Path) -
         vd = fake_repo / "recipes" / "biped" / ver
         vd.mkdir(parents=True, exist_ok=True)
         (vd / "manifest.yml").write_text(
-            f"id: biped/{ver}\nscript: biped_pack.bd\nmesh_script: mesh.py\n",
+            f"id: biped/{ver}\npipeline_mode: direct_mesh\nmesh_blueprint: blueprint.yml\nmesh_script: mesh.py\n",
             encoding="utf-8",
         )
-        (vd / "biped_pack.bd").write_text(f'equip("greatsword", scale={sw_scale})\n', encoding="utf-8")
+        (vd / "blueprint.yml").write_text(f"visor_scale: {sw_scale}\n", encoding="utf-8")
         (vd / "mesh.py").write_text(f"# {mesh_body}\n", encoding="utf-8")
         (vd / "parts_state.json").write_text('{"parts": {}}', encoding="utf-8")
 
     v7_dir = fake_repo / "recipes" / "biped" / "v7"
-    v7_man = {"id": "biped/v7", "script": "biped_pack.bd", "mesh_script": "mesh.py"}
+    v7_man = {"id": "biped/v7", "pipeline_mode": "direct_mesh", "mesh_blueprint": "blueprint.yml", "mesh_script": "mesh.py"}
     fps = run_improve._prior_version_fingerprints(v7_dir, v7_man)
     assert len(fps) == 2 and set(fps.values()) == {"v6", "v7"}, fps
 
     # Candidate reverting back to v6 (scale=0.85, same MESH_V6) must match v6 fingerprint
     cand_dup = tmp / "cand_dup"
     cand_dup.mkdir(parents=True, exist_ok=True)
-    (cand_dup / "biped_pack.bd").write_text('equip("greatsword", scale=0.85)\n', encoding="utf-8")
+    (cand_dup / "blueprint.yml").write_text("visor_scale: 0.85\n", encoding="utf-8")
     (cand_dup / "mesh.py").write_text("# MESH_V6\n", encoding="utf-8")
     assert run_improve._recipe_source_fingerprint(cand_dup, v7_man) in fps
     assert run_improve._candidate_mesh_changed(v7_dir, cand_dup, v7_man) is False
@@ -5474,7 +5336,7 @@ def test_biped_anti_oscillation_surgical_mesh_patch_and_readme_hero(tmp: Path) -
     b7m = imp_meta / "biped_v7" / "best"
     b7m.mkdir(parents=True, exist_ok=True)
     (b7m / "biped.glb").write_bytes(b"glTF" + bytes(32))
-    (b7m / "biped_pack.bd").write_text('equip("greatsword", scale=1.25)\n', encoding="utf-8")
+    (b7m / "blueprint.yml").write_text("visor_scale: 1.25\n", encoding="utf-8")
     (b7m / "mesh.py").write_text("# MESH_V6\n", encoding="utf-8")
     (b7m / "parts_state.json").write_text('{"parts": {"visor": {"score": 88}}}', encoding="utf-8")
     (imp_meta / "biped_v7" / "report.json").write_text(json.dumps({
@@ -5487,11 +5349,11 @@ def test_biped_anti_oscillation_surgical_mesh_patch_and_readme_hero(tmp: Path) -
     b7l = imp_loop / "biped_v7" / "best"
     b7l.mkdir(parents=True, exist_ok=True)
     (b7l / "biped.glb").write_bytes(b"glTF" + bytes(32))
-    (b7l / "biped_pack.bd").write_text('equip("greatsword", scale=0.85)\n', encoding="utf-8")
+    (b7l / "blueprint.yml").write_text("visor_scale: 0.85\n", encoding="utf-8")
     (b7l / "mesh.py").write_text("# MESH_V6\n", encoding="utf-8")
     (imp_loop / "biped_v7" / "report.json").write_text(json.dumps({
-        "recipe": "biped/v7", "promoted": True, "winner": "greatsword_scale-0.85",
-        "variants": [{"name": "greatsword_scale-0.85", "status": "judged", "score": 6, "total": 7, "quality_score": 86.0}],
+        "recipe": "biped/v7", "promoted": True, "winner": "visor_scale-0.85",
+        "variants": [{"name": "visor_scale-0.85", "status": "judged", "score": 6, "total": 7, "quality_score": 86.0}],
     }), encoding="utf-8")
     assert sra.apply_promoted_recipes(imp_loop, recipes=("biped/v7",), repo_root=fake_repo, bump_version=True) == []
 
@@ -5500,7 +5362,7 @@ def test_biped_anti_oscillation_surgical_mesh_patch_and_readme_hero(tmp: Path) -
     b7n = imp_new / "biped_v7" / "best"
     b7n.mkdir(parents=True, exist_ok=True)
     (b7n / "biped.glb").write_bytes(b"glTF" + bytes(32))
-    (b7n / "biped_pack.bd").write_text('equip("greatsword", scale=1.25)\n', encoding="utf-8")
+    (b7n / "blueprint.yml").write_text("visor_scale: 1.25\n", encoding="utf-8")
     (b7n / "mesh.py").write_text("# MESH_V8_SCULPTED_VISOR\n", encoding="utf-8")
     (imp_new / "biped_v7" / "report.json").write_text(json.dumps({
         "recipe": "biped/v7", "promoted": True, "winner": "llm_r1_mesh",
@@ -5587,12 +5449,12 @@ def test_reconcile_locked_parts_and_promotion_quality_floor(tmp: Path) -> None:
     assert sra_mod.MIN_PROMOTION_QUALITY >= 70.0
     low_repo = tmp / "margin_repo"
     (low_repo / "recipes" / "dragon" / "v7").mkdir(parents=True)
-    (low_repo / "recipes" / "dragon" / "v7" / "manifest.yml").write_text("id: dragon/v7\nscript: pack.bd\n", encoding="utf-8")
-    (low_repo / "recipes" / "dragon" / "v7" / "pack.bd").write_text("OLD", encoding="utf-8")
+    (low_repo / "recipes" / "dragon" / "v7" / "manifest.yml").write_text("id: dragon/v7\npipeline_mode: direct_mesh\nmesh_blueprint: blueprint.yml\n", encoding="utf-8")
+    (low_repo / "recipes" / "dragon" / "v7" / "blueprint.yml").write_text("OLD", encoding="utf-8")
     low_imp = tmp / "margin_imp"
     (low_imp / "dragon_v7" / "best").mkdir(parents=True)
     (low_imp / "dragon_v7" / "best" / "dragon.glb").write_bytes(b"glTF" + b"\x00" * 32)
-    (low_imp / "dragon_v7" / "best" / "pack.bd").write_text("NEW_WEAK", encoding="utf-8")
+    (low_imp / "dragon_v7" / "best" / "blueprint.yml").write_text("NEW_WEAK", encoding="utf-8")
     (low_imp / "dragon_v7" / "report.json").write_text(json.dumps({
         "recipe": "dragon/v7", "promoted": True, "winner": "weak_3_5",
         "variants": [{"name": "weak_3_5", "status": "judged", "score": 3, "total": 5, "quality_score": 57.5}],
@@ -6314,8 +6176,8 @@ def main() -> int:
              test_skill_state_cycle_run_count, (tmp,)),
             ("meshkit and glb_graft round-trip",
              test_meshkit_and_glb_graft, (tmp,)),
-            ("rewrite parse_script sanitization",
-             test_parse_script_sanitizes_floats_and_prose, ()),
+            ("rewrite parse_blueprint sanitization",
+             test_parse_blueprint_strips_thoughts_and_fences, ()),
             ("judge vision capacity retry",
              test_judge_vision_capacity_retry, (tmp,)),
             ("providers auto_nvidia vision fallback and filter isolation",
@@ -6358,7 +6220,7 @@ def main() -> int:
              test_run_skill_cycle_root_fix_and_rolling_version_buffer, (tmp,)),
             ("Per-component >=99 lock, +1 gains (95->96), and n-component merge",
              test_per_component_99_lock_plus1_and_n_component_merge, (tmp,)),
-            ("Castle .bd syntax sanitizer and repair prompt rotation",
+            ("Castle blueprint sanitizer and repair prompt rotation",
              test_castle_bd_syntax_sanitizer_and_repair_rotation, (tmp,)),
             ("Flow A auto-scaffold, Rust sculpt/critic, showcase, and SKILL.md evolution",
              test_flow_a_auto_scaffold_and_skill_evolution, (tmp,)),

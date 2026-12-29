@@ -141,99 +141,9 @@ jobs:
           }
           echo "docker=$(match_any '^(\.github/Dockerfile|verify/web/package(-lock)?\.json)$')" >> "$GITHUB_OUTPUT"
           echo "kernel=$(match_any '^os/')" >> "$GITHUB_OUTPUT"
-          echo "oracle=$(match_any '^(crates/|bench/|docs/assets/models/|verify/scene_precheck\.py)')" >> "$GITHUB_OUTPUT"
-          echo "engines=$(match_any '^(recipes/|crates/|kit/|verify/(blender_import|godot_import|run_gates|check_recipe|render_check|scene_precheck)|verify/threejs/)')" >> "$GITHUB_OUTPUT"
+          echo "oracle=$(match_any '^(docs/assets/models/|verify/scene_precheck\.py)')" >> "$GITHUB_OUTPUT"
+          echo "engines=$(match_any '^(recipes/|kit/|verify/(run_pipeline|scene_precheck)|verify/threejs/)')" >> "$GITHUB_OUTPUT"
           echo "vlm_cache=$(match_any '^(verify/improve/(setup_llamacpp\.sh|start_llamacpp\.sh|reward_models\.py)|\.github/Dockerfile)$')" >> "$GITHUB_OUTPUT"
-
-  # -------------------------------------------------------------- build
-  native:
-    name: native / ${{ matrix.target }}
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: windows-latest
-            target: x86_64-pc-windows-msvc
-            ext: ".exe"
-          - os: ubuntu-latest
-            target: x86_64-unknown-linux-gnu
-            ext: ""
-          - os: ubuntu-latest
-            target: x86_64-unknown-linux-musl
-            ext: ""
-    steps:
-      - uses: actions/checkout@v6
-
-      - name: Install musl toolchain
-        if: contains(matrix.target, 'musl')
-        run: |
-          for attempt in 1 2 3; do
-            sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools && exit 0
-            sleep 5
-          done
-          exit 1
-
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.target }}
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: native-${{ matrix.target }}
-
-      # Default features already include the godot / unity / ue / spine / usd
-      # export addons, so a plain -p bonedry-cli build carries every format the
-      # recipe manifests request.
-      - name: Build CLI with all export addons
-        run: cargo build --release --target ${{ matrix.target }} -p bonedry-cli
-
-      - name: Stage binary
-        shell: bash
-        run: |
-          set -euo pipefail
-          BINDIR="target/${{ matrix.target }}/release"
-          mkdir -p dist
-          cp "${BINDIR}/bonedry${{ matrix.ext }}" "dist/bonedry${{ matrix.ext }}"
-          ls -l dist/
-          stat -c%s "${BINDIR}/bonedry${{ matrix.ext }}" || wc -c < "dist/bonedry${{ matrix.ext }}"
-
-      - uses: actions/upload-artifact@v6
-        with:
-          name: agentrig-native-${{ matrix.target }}
-          path: dist/
-          if-no-files-found: error
-          retention-days: 30
-
-  wasm:
-    name: wasm / npm package
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v6
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: wasm32-unknown-unknown
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: wasm
-      - uses: actions/setup-node@v6
-        with:
-          node-version: 22
-      - name: Build WASM engine
-        run: |
-          cargo build --release --target wasm32-unknown-unknown -p bonedry-wasm
-          mkdir -p npm/wasm
-          cp target/wasm32-unknown-unknown/release/bonedry_wasm.wasm npm/wasm/bonedry.wasm
-          gzip -c npm/wasm/bonedry.wasm | wc -c
-      - name: npm package smoke test
-        working-directory: npm
-        run: npm test
-      - uses: actions/upload-artifact@v6
-        with:
-          name: agentrig-wasm-npm
-          path: npm/wasm/bonedry.wasm
-          if-no-files-found: error
-          retention-days: 30
 
   # ------------------------------------------------------- agentrig-kit (isolated Rust companion)
   agentrig-kit:
@@ -379,8 +289,8 @@ jobs:
     name: recipe gate (${{ matrix.recipe }})
     runs-on: ubuntu-latest
     timeout-minutes: 25
-    needs: [changes, wasm, native, agentrig-kit, docker-publish, discover-recipes, scaffold-recipe]
-    if: always() && (github.event_name != 'push' || needs.changes.outputs.engines == 'true') && needs.wasm.result == 'success' && needs.native.result == 'success' && needs.agentrig-kit.result == 'success' && needs.discover-recipes.result == 'success' && (needs.scaffold-recipe.result == 'success' || needs.scaffold-recipe.result == 'skipped' || (needs.scaffold-recipe.result == 'failure' && needs.discover-recipes.outputs.scaffold_recipe != '' && needs.discover-recipes.outputs.gate_recipes != format('["{0}"]', needs.discover-recipes.outputs.scaffold_recipe))) && (needs.docker-publish.result == 'success' || needs.docker-publish.result == 'skipped')
+    needs: [changes, agentrig-kit, docker-publish, discover-recipes, scaffold-recipe]
+    if: always() && (github.event_name != 'push' || needs.changes.outputs.engines == 'true') && needs.agentrig-kit.result == 'success' && needs.discover-recipes.result == 'success' && (needs.scaffold-recipe.result == 'success' || needs.scaffold-recipe.result == 'skipped' || (needs.scaffold-recipe.result == 'failure' && needs.discover-recipes.outputs.scaffold_recipe != '' && needs.discover-recipes.outputs.gate_recipes != format('["{0}"]', needs.discover-recipes.outputs.scaffold_recipe))) && (needs.docker-publish.result == 'success' || needs.docker-publish.result == 'skipped')
     strategy:
       fail-fast: false
       matrix:
@@ -416,12 +326,6 @@ jobs:
             echo "exists=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Fetch native linux binary
-        if: steps.check_manifest.outputs.exists == 'true'
-        uses: actions/download-artifact@v7
-        with:
-          name: agentrig-native-x86_64-unknown-linux-gnu
-          path: artifacts/agentrig-native-x86_64-unknown-linux-gnu
       - name: Fetch agentrig-kit binary
         if: steps.check_manifest.outputs.exists == 'true'
         uses: actions/download-artifact@v7
@@ -432,23 +336,6 @@ jobs:
         if: steps.check_manifest.outputs.exists == 'true'
         shell: bash
         run: chmod +x kit/target/release/agentrig-kit
-      - name: Fetch WASM npm artifact
-        if: steps.check_manifest.outputs.exists == 'true'
-        uses: actions/download-artifact@v7
-        with:
-          name: agentrig-wasm-npm
-          path: artifacts/agentrig-wasm-npm
-      - name: Assemble engine
-        if: steps.check_manifest.outputs.exists == 'true'
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p target/release npm/wasm
-          cp artifacts/agentrig-native-x86_64-unknown-linux-gnu/bonedry target/release/bonedry
-          chmod +x target/release/bonedry
-          cp artifacts/agentrig-wasm-npm/bonedry.wasm npm/wasm/bonedry.wasm
-          ls -l target/release/bonedry npm/wasm/bonedry.wasm
-          ./target/release/bonedry spec --core | head -5
 
       - name: Link pre-baked three.js & Playwright Chromium lane
         if: steps.check_manifest.outputs.exists == 'true'
@@ -508,45 +395,23 @@ jobs:
           retention-days: 30
 
   # --------------------------------------------------- external oracle
-  # Upstream's oracle does the format-level checks (glTF JSON, MJCF/URDF XML,
-  # USD text, tscn) and, on macOS, also imports every GLB in Blender. On Linux
-  # it fails with "Blender exited rc=0 without BLENDER_JSON" -- a bug in its
-  # Blender invocation that is out of scope here. So Blender is not installed
-  # in this job, its blender_judge step reports SKIPPED as designed, and the
-  # real Blender import run happens in the blender-import job below.
   external-oracle:
-    name: third-party format oracle
+    name: Khronos glTF-Validator oracle
     runs-on: ubuntu-latest
-    needs: [changes, native, agentrig-kit]
-    if: (github.event_name != 'push' || needs.changes.outputs.oracle == 'true') && needs.native.result == 'success' && needs.agentrig-kit.result == 'success'
+    needs: [changes, agentrig-kit]
+    if: (github.event_name != 'push' || needs.changes.outputs.oracle == 'true') && needs.agentrig-kit.result == 'success'
     steps:
       - uses: actions/checkout@v6
-      - uses: dtolnay/rust-toolchain@stable
-      - name: Install judge dependencies
-        run: python3 -m pip install --quiet pygltflib trimesh tiktoken pyyaml
-      - name: Download native linux binary
-        uses: actions/download-artifact@v7
+      - uses: actions/setup-python@v6
         with:
-          name: agentrig-native-x86_64-unknown-linux-gnu
-          path: dist
-      - name: Download agentrig-kit binary
-        uses: actions/download-artifact@v7
-        with:
-          name: agentrig-kit-x86_64-unknown-linux-gnu
-          path: dist-kit
-      - run: |
-          mkdir -p target/release kit/target/release
-          cp dist/bonedry target/release/bonedry
-          chmod +x target/release/bonedry
-          cp dist-kit/agentrig-kit kit/target/release/agentrig-kit
-          chmod +x kit/target/release/agentrig-kit
+          python-version: "3.11"
+      - name: Install Python GLB inspection deps
+        run: python3 -m pip install --quiet numpy pyyaml pillow trimesh
       - uses: actions/setup-node@v6
         with:
           node-version: 22
       - name: Install official Khronos gltf-validator (npm)
         run: npm install --no-save --no-package-lock gltf-validator || true
-      - name: Run external-engine format oracle
-        run: python3 bench/verify_external.py
       - name: Run Khronos glTF-Validator + programmatic pre-check on shipped GLBs
         run: |
           python3 -c "import json, pathlib, sys; sys.path.insert(0, 'verify'); import scene_precheck; glbs = sorted(pathlib.Path('docs/assets/models').glob('*.glb')); bad = []; [bad.append((g.name, r)) for g in glbs for r in [scene_precheck.run_khronos_validator(g)] if r.get('status') == 'FAIL']; print(json.dumps({'checked': len(glbs), 'khronos_failures': bad}, indent=2)); sys.exit(1 if bad else 0)"
@@ -555,8 +420,8 @@ jobs:
   blender-import:
     name: Blender 4/5 import
     runs-on: ubuntu-latest
-    needs: [changes, native, agentrig-kit, docker-publish, discover-recipes, scaffold-recipe]
-    if: always() && (github.event_name != 'push' || needs.changes.outputs.engines == 'true') && needs.native.result == 'success' && needs.agentrig-kit.result == 'success' && (needs.docker-publish.result == 'success' || needs.docker-publish.result == 'skipped') && (needs.scaffold-recipe.result == 'success' || needs.scaffold-recipe.result == 'skipped' || needs.scaffold-recipe.result == 'failure')
+    needs: [changes, agentrig-kit, docker-publish, discover-recipes, scaffold-recipe]
+    if: always() && (github.event_name != 'push' || needs.changes.outputs.engines == 'true') && needs.agentrig-kit.result == 'success' && (needs.docker-publish.result == 'success' || needs.docker-publish.result == 'skipped') && (needs.scaffold-recipe.result == 'success' || needs.scaffold-recipe.result == 'skipped' || needs.scaffold-recipe.result == 'failure')
     permissions:
       contents: read
       packages: read
@@ -577,11 +442,6 @@ jobs:
         run: |
           "$BONEDRY_BLENDER" --version
           python3 -c "import numpy, yaml; print('numpy', numpy.__version__, 'yaml', yaml.__version__)"
-      - name: Download native linux binary
-        uses: actions/download-artifact@v7
-        with:
-          name: agentrig-native-x86_64-unknown-linux-gnu
-          path: dist
       - name: Download agentrig-kit binary
         uses: actions/download-artifact@v7
         with:
@@ -590,10 +450,6 @@ jobs:
       - name: Make agentrig-kit executable
         shell: bash
         run: chmod +x kit/target/release/agentrig-kit
-      - run: |
-          mkdir -p target/release
-          cp dist/bonedry target/release/bonedry
-          chmod +x target/release/bonedry
       - name: Export recipes then import every rig in Blender
         shell: bash
         run: |
@@ -610,8 +466,8 @@ jobs:
   godot-import:
     name: Godot 4 import
     runs-on: ubuntu-latest
-    needs: [changes, native, agentrig-kit, docker-publish, discover-recipes, scaffold-recipe]
-    if: always() && (github.event_name != 'push' || needs.changes.outputs.engines == 'true') && needs.native.result == 'success' && needs.agentrig-kit.result == 'success' && (needs.docker-publish.result == 'success' || needs.docker-publish.result == 'skipped') && (needs.scaffold-recipe.result == 'success' || needs.scaffold-recipe.result == 'skipped' || needs.scaffold-recipe.result == 'failure')
+    needs: [changes, agentrig-kit, docker-publish, discover-recipes, scaffold-recipe]
+    if: always() && (github.event_name != 'push' || needs.changes.outputs.engines == 'true') && needs.agentrig-kit.result == 'success' && (needs.docker-publish.result == 'success' || needs.docker-publish.result == 'skipped') && (needs.scaffold-recipe.result == 'success' || needs.scaffold-recipe.result == 'skipped' || needs.scaffold-recipe.result == 'failure')
     permissions:
       contents: read
       packages: read
@@ -630,11 +486,6 @@ jobs:
           path: recipes/${{ needs.discover-recipes.outputs.scaffold_recipe }}
       - name: Verify container Godot
         run: '"$AGENTRIG_GODOT" --headless --version'
-      - name: Download native linux binary
-        uses: actions/download-artifact@v7
-        with:
-          name: agentrig-native-x86_64-unknown-linux-gnu
-          path: dist
       - name: Download agentrig-kit binary
         uses: actions/download-artifact@v7
         with:
@@ -643,10 +494,6 @@ jobs:
       - name: Make agentrig-kit executable
         shell: bash
         run: chmod +x kit/target/release/agentrig-kit
-      - run: |
-          mkdir -p target/release
-          cp dist/bonedry target/release/bonedry
-          chmod +x target/release/bonedry
       - name: Export each recipe into an isolated Godot project and import
         shell: bash
         run: |
@@ -706,8 +553,8 @@ jobs:
   three-js-import:
     name: three.js import
     runs-on: ubuntu-latest
-    needs: [changes, native, agentrig-kit, docker-publish, discover-recipes, scaffold-recipe]
-    if: always() && (github.event_name != 'push' || needs.changes.outputs.engines == 'true') && needs.native.result == 'success' && needs.agentrig-kit.result == 'success' && (needs.docker-publish.result == 'success' || needs.docker-publish.result == 'skipped') && (needs.scaffold-recipe.result == 'success' || needs.scaffold-recipe.result == 'skipped' || needs.scaffold-recipe.result == 'failure')
+    needs: [changes, agentrig-kit, docker-publish, discover-recipes, scaffold-recipe]
+    if: always() && (github.event_name != 'push' || needs.changes.outputs.engines == 'true') && needs.agentrig-kit.result == 'success' && (needs.docker-publish.result == 'success' || needs.docker-publish.result == 'skipped') && (needs.scaffold-recipe.result == 'success' || needs.scaffold-recipe.result == 'skipped' || needs.scaffold-recipe.result == 'failure')
     permissions:
       contents: read
       packages: read
@@ -724,11 +571,6 @@ jobs:
         with:
           name: agentrig-scaffolded-recipe
           path: recipes/${{ needs.discover-recipes.outputs.scaffold_recipe }}
-      - name: Download native linux binary
-        uses: actions/download-artifact@v7
-        with:
-          name: agentrig-native-x86_64-unknown-linux-gnu
-          path: dist
       - name: Download agentrig-kit binary
         uses: actions/download-artifact@v7
         with:
@@ -737,10 +579,6 @@ jobs:
       - name: Make agentrig-kit executable
         shell: bash
         run: chmod +x kit/target/release/agentrig-kit
-      - run: |
-          mkdir -p target/release
-          cp dist/bonedry target/release/bonedry
-          chmod +x target/release/bonedry
 
       - name: Link pre-baked three.js & Playwright Chromium lane
         shell: bash
@@ -914,12 +752,11 @@ jobs:
 
   scaffold-recipe:
     name: auto-scaffold (${{ needs.discover-recipes.outputs.scaffold_recipe }})
-    needs: [native, agentrig-kit, docker-publish, discover-recipes, warm-qwen-cache]
+    needs: [agentrig-kit, docker-publish, discover-recipes, warm-qwen-cache]
     if: >-
       always() &&
       needs.discover-recipes.result == 'success' &&
       needs.discover-recipes.outputs.scaffold_recipe != '' &&
-      needs.native.result == 'success' &&
       needs.agentrig-kit.result == 'success' &&
       (needs.docker-publish.result == 'success' || needs.docker-publish.result == 'skipped') &&
       (needs.warm-qwen-cache.result == 'success' || needs.warm-qwen-cache.result == 'skipped' || needs.warm-qwen-cache.result == 'failure')
@@ -936,23 +773,14 @@ jobs:
         password: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - uses: actions/checkout@v6
-      - name: Fetch native linux binary
-        uses: actions/download-artifact@v7
-        with:
-          name: agentrig-native-x86_64-unknown-linux-gnu
-          path: artifacts/agentrig-native-x86_64-unknown-linux-gnu
       - name: Fetch agentrig-kit binary
         uses: actions/download-artifact@v7
         with:
           name: agentrig-kit-x86_64-unknown-linux-gnu
           path: kit/target/release
-      - name: Assemble binaries
+      - name: Make agentrig-kit executable
         shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p target/release
-          cp artifacts/agentrig-native-x86_64-unknown-linux-gnu/bonedry target/release/bonedry
-          chmod +x target/release/bonedry kit/target/release/agentrig-kit
+        run: chmod +x kit/target/release/agentrig-kit
       - name: Cache llama.cpp & local Qwen3-VL-4B-Instruct GGUF weights
         if: (inputs.provider_mode || 'hybrid') != 'cloud'
         uses: actions/cache/restore@v5
@@ -1185,13 +1013,11 @@ jobs:
 
   improve-loop:
     name: improve loop (${{ matrix.recipe }})
-    needs: [wasm, native, agentrig-kit, docker-publish, recipe-gate, discover-recipes, warm-qwen-cache, scaffold-recipe]
+    needs: [agentrig-kit, docker-publish, recipe-gate, discover-recipes, warm-qwen-cache, scaffold-recipe]
     if: >-
       always() &&
       ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) ||
        github.event_name == 'workflow_dispatch') &&
-      needs.native.result == 'success' &&
-      needs.wasm.result == 'success' &&
       needs.agentrig-kit.result == 'success' &&
       needs.discover-recipes.result == 'success' &&
       (needs.scaffold-recipe.result == 'success' || needs.scaffold-recipe.result == 'skipped' || (needs.scaffold-recipe.result == 'failure' && needs.discover-recipes.outputs.scaffold_recipe != '' && needs.discover-recipes.outputs.recipes != format('["{0}"]', needs.discover-recipes.outputs.scaffold_recipe))) &&
@@ -1238,12 +1064,6 @@ jobs:
             echo "exists=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Fetch native linux binary
-        if: steps.check_manifest.outputs.exists == 'true'
-        uses: actions/download-artifact@v7
-        with:
-          name: agentrig-native-x86_64-unknown-linux-gnu
-          path: artifacts/agentrig-native-x86_64-unknown-linux-gnu
       - name: Fetch agentrig-kit binary
         if: steps.check_manifest.outputs.exists == 'true'
         uses: actions/download-artifact@v7
@@ -1254,21 +1074,6 @@ jobs:
         if: steps.check_manifest.outputs.exists == 'true'
         shell: bash
         run: chmod +x kit/target/release/agentrig-kit
-      - name: Fetch WASM npm artifact
-        if: steps.check_manifest.outputs.exists == 'true'
-        uses: actions/download-artifact@v7
-        with:
-          name: agentrig-wasm-npm
-          path: artifacts/agentrig-wasm-npm
-      - name: Assemble engine
-        if: steps.check_manifest.outputs.exists == 'true'
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p target/release npm/wasm
-          cp artifacts/agentrig-native-x86_64-unknown-linux-gnu/bonedry target/release/bonedry
-          chmod +x target/release/bonedry
-          cp artifacts/agentrig-wasm-npm/bonedry.wasm npm/wasm/bonedry.wasm
 
       - name: Link pre-baked three.js & Playwright Chromium lane
         if: steps.check_manifest.outputs.exists == 'true'
@@ -1640,7 +1445,7 @@ jobs:
 
   improve-promote:
     name: improve loop (promote & showcase)
-    needs: [native, agentrig-kit, discover-recipes, scaffold-recipe, improve-loop]
+    needs: [agentrig-kit, discover-recipes, scaffold-recipe, improve-loop]
     if: always() && (needs.improve-loop.result == 'success' || needs.improve-loop.result == 'failure')
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -1658,17 +1463,12 @@ jobs:
       - name: Install PyYAML & numpy for re-gate
         run: python3 -c "import yaml, numpy, PIL, trimesh" 2>/dev/null || python3 -m pip install --quiet pyyaml numpy pillow trimesh
 
-      - name: Fetch native binaries for promoted recipe re-gate
-        uses: actions/download-artifact@v7
-        with:
-          name: agentrig-native-x86_64-unknown-linux-gnu
-          path: target/release
       - name: Fetch agentrig-kit binary for promoted recipe re-gate
         uses: actions/download-artifact@v7
         with:
           name: agentrig-kit-x86_64-unknown-linux-gnu
           path: kit/target/release
-      - run: chmod +x target/release/bonedry kit/target/release/agentrig-kit
+      - run: chmod +x kit/target/release/agentrig-kit
 
       - name: Download all per-recipe improve outputs
         uses: actions/download-artifact@v7
@@ -1860,12 +1660,10 @@ jobs:
   # Runs local llama.cpp only when provider_mode != cloud.
   skill-loop:
     name: skill evolution loop
-    needs: [native, wasm, agentrig-kit, docker-publish, discover-recipes, warm-qwen-cache, scaffold-recipe, improve-promote]
+    needs: [agentrig-kit, docker-publish, discover-recipes, warm-qwen-cache, scaffold-recipe, improve-promote]
     if: >-
       always() &&
       github.event_name == 'workflow_dispatch' &&
-      needs.native.result == 'success' &&
-      needs.wasm.result == 'success' &&
       needs.agentrig-kit.result == 'success' &&
       needs.discover-recipes.result == 'success' &&
       (needs.scaffold-recipe.result == 'success' || needs.scaffold-recipe.result == 'skipped' || needs.scaffold-recipe.result == 'failure') &&
@@ -1894,8 +1692,6 @@ jobs:
         with:
           fetch-depth: 0
 
-      # Load skill/auto BEFORE overwriting git-tracked npm/wasm/bonedry.wasm so
-      # branch switching never aborts on local working-tree modifications.
       - name: Load the accumulated skill state
         id: state
         shell: bash
@@ -1903,11 +1699,6 @@ jobs:
           set -euo pipefail
           bash verify/improve/persist_skill.sh load skills/state.yml
 
-      - name: Fetch native linux binary
-        uses: actions/download-artifact@v7
-        with:
-          name: agentrig-native-x86_64-unknown-linux-gnu
-          path: artifacts/agentrig-native-x86_64-unknown-linux-gnu
       - name: Fetch agentrig-kit binary
         uses: actions/download-artifact@v7
         with:
@@ -1916,19 +1707,6 @@ jobs:
       - name: Make agentrig-kit executable
         shell: bash
         run: chmod +x kit/target/release/agentrig-kit
-      - name: Fetch WASM npm artifact
-        uses: actions/download-artifact@v7
-        with:
-          name: agentrig-wasm-npm
-          path: artifacts/agentrig-wasm-npm
-      - name: Assemble engine
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p target/release npm/wasm
-          cp artifacts/agentrig-native-x86_64-unknown-linux-gnu/bonedry target/release/bonedry
-          chmod +x target/release/bonedry
-          cp artifacts/agentrig-wasm-npm/bonedry.wasm npm/wasm/bonedry.wasm
 
       # The benchmark views are captured by the same three.js lane the import oracle
       # uses, because headless Godot has no rendering backend to screenshot with.
