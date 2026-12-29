@@ -12,6 +12,14 @@
 
 import * as THREE from './vendor/three.module.js';
 import { GLTFLoader } from './vendor/GLTFLoader.js';
+import {
+  resolveFxConfig,
+  enhancePbrMaterials,
+  createCascadedShadowRig,
+  createVolumetricAtmosphere,
+  createInstancedFloraAndPetals,
+  createFxPostPipeline,
+} from './fx_pipeline.mjs';
 
 // A small equirectangular studio gradient: warm from above, cool from below. It
 // gives the metals something to reflect, which is the whole reason it exists.
@@ -97,53 +105,36 @@ loader.load(params.get('glb') || '/glb', (gltf) => {
   document.body.style.background = '#1b2130';
   document.body.appendChild(renderer.domElement);
 
-  // Enable texture anisotropy (capped to the hardware maximum) so masonry and
-  // stone PBR maps stay crisp at the grazing angles the orbit cameras hit.
-  const maxAniso = Math.min(8, renderer.capabilities.getMaxAnisotropy());
-  scene.traverse((obj) => {
-    if (!obj.isMesh) return;
-    const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
-    for (const mat of mats) {
-      if (!mat) continue;
-      let touched = false;
-      for (const key of ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'aoMap', 'emissiveMap']) {
-        const tex = mat[key];
-        if (tex && tex.anisotropy < maxAniso) {
-          tex.anisotropy = maxAniso;
-          tex.needsUpdate = true;
-          touched = true;
-        }
-      }
-      if (touched) mat.needsUpdate = true;
-    }
-  });
-
-  // The engine's exports carry their own PBR materials, so the page must supply
-  // an environment, not just lights. Without one, three.js renders every
-  // metallic surface as flat grey — measured on the knight, whose 26 parts
-  // export metallicFactor 0.35 and came out a uniform clay silhouette while the
-  // non-metal v1 reference (metallic 0.08) looked correct. That was the capture,
-  // not the export.
+  const fx = resolveFxConfig(params.get('fx'), 'castle');
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  const maxDim = Math.max(size.x, size.y, size.z) || 1;
   const pmrem = new THREE.PMREMGenerator(renderer);
   scene.environment = pmrem.fromEquirectangular(_studioGradient()).texture;
-  scene.environmentIntensity = 0.9;
+  scene.environmentIntensity = 0.95;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.05;
-
-  // A neutral three-point rig on top, the same for every attempt, so
-  // shot-to-shot comparison stays fair.
-  scene.add(new THREE.AmbientLight(0xffffff, 0.35));
-  const key = new THREE.DirectionalLight(0xffffff, 1.25);
-  key.position.set(radius * 1.4, yFloor + size.y * 2.0, radius * 1.2);
-  scene.add(key);
-  const fill = new THREE.DirectionalLight(0xaaccff, 0.45);
-  fill.position.set(-radius, yFloor + size.y * 0.6, -radius * 0.6);
-  scene.add(fill);
-  const rim = new THREE.DirectionalLight(0xffddaa, 0.35);
-  rim.position.set(0.0, yFloor + size.y * 0.3, -radius * 1.6);
-  scene.add(rim);
+  renderer.toneMappingExposure = 1.06;
+  const shadowRig = createCascadedShadowRig(scene, centre, size, maxDim, fx, {
+    sunX: radius * 1.4,
+    sunY: size.y * 2.0,
+    sunZ: radius * 1.2,
+    hemiIntensity: 0.52,
+    fillIntensity: 0.52,
+    rimIntensity: 0.95,
+  });
+  const pbrFx = enhancePbrMaterials(scene, renderer, fx, { sunDir: shadowRig.sunDir });
+  const atmoFx = createVolumetricAtmosphere(scene, centre, size, maxDim, shadowRig.sunDir, fx, {
+    fogColor: 0x1b2436,
+    fogDensity: Math.min(0.012, 0.14 / Math.max(maxDim, 4.0)),
+    rayOpacity: 0.055,
+  });
+  const instFx = createInstancedFloraAndPetals(scene, bbox, centre, size, maxDim, yFloor, fx, {
+    scatterGroundTufts: false,
+    petalCount: 110,
+  });
 
   const camera = new THREE.PerspectiveCamera(58, W / H, 0.05, radius * 40);
+  const postFx = createFxPostPipeline(renderer, scene, camera, W, H, fx);
 
   const v = (n, x, y, z, tx, ty, tz) => ({ name: n, pos: [x, y, z], target: [tx, ty, tz] });
   const eyeY = yFloor + Math.min(2.2, Math.max(0.6, size.y * 0.22));
@@ -219,9 +210,14 @@ loader.load(params.get('glb') || '/glb', (gltf) => {
   };
 
   views.forEach((view, i) => {
+    const t = 0.35 + i * 0.22;
+    pbrFx.update(t);
+    atmoFx.update(t);
+    instFx.update(t);
     camera.position.set(...view.pos);
     camera.lookAt(...view.target);
-    renderer.render(scene, camera);
+    shadowRig.focusNearTarget(new THREE.Vector3(...view.target));
+    postFx.render(0.0);
     shots.push({ name: view.name, data: renderer.domElement.toDataURL('image/png') });
     const col = i % COLS, row = Math.floor(i / COLS);
     // Aspect-preserving contain-fit, centred: never squash, never letterbox.
@@ -243,6 +239,15 @@ loader.load(params.get('glb') || '/glb', (gltf) => {
 
   window.__CASTLE_SHOTS__ = {
     ok: true,
+    fx,
+    fx_stats: {
+      cascades: shadowRig.cascadeCount,
+      petals: instFx.petalInstances,
+      tufts: instFx.tuftInstances,
+      god_ray_shafts: atmoFx.shafts,
+      post_fx_active: postFx.active,
+      ...pbrFx.stats,
+    },
     count: shots.length,
     size: [size.x, size.y, size.z],
     centre: [centre.x, centre.y, centre.z],

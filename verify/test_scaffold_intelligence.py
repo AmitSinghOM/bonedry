@@ -3383,6 +3383,109 @@ def test_neural_full_high_budget_and_retry_forwarding() -> None:
     assert "retry_mc = 304" in bs_src
 
 
+def test_render_fx_pipeline_presets_and_manifest_schema() -> None:
+    """Verify render_fx schema, castle flagship FX, new presets, and ORM texture packing."""
+    import subprocess
+    fx_castle = bs.synthesize_render_fx("architecture", "Medieval Castle", "moat, banners, foliage")
+    expected_true = (
+        "cascaded_shadows",
+        "albedo_maps",
+        "roughness_maps",
+        "ao_maps",
+        "gpu_instancing",
+        "translucent_leaves",
+        "particle_petals",
+        "cloth_simulation",
+        "screen_space_reflection",
+        "volumetric_fog",
+        "rim_light",
+        "motion_blur",
+        "bloom",
+        "subsurface_scattering",
+        "contact_shadows",
+        "aerial_perspective",
+    )
+    for k in expected_true:
+        assert fx_castle.get(k) is True, f"castle render_fx missing {k}: {fx_castle}"
+    assert fx_castle["profile"] == "castle"
+
+    man = bs.synthesize_manifest("Royal Castle", "royal_castle", "architecture", ["idle"], None)
+    assert isinstance(man.get("render_fx"), dict)
+    assert man["render_fx"]["cascaded_shadows"] is True
+    assert man["render_fx"]["cloth_simulation"] is True
+
+    # New material presets map cleanly
+    assert bs.resolve_preset_name("sakura_petal") == "translucent_leaf"
+    assert bs.resolve_preset_name("royal_banner") == "cloth_banner"
+    assert bs.resolve_preset_name("moat_water") == "moat_water"
+    assert bs.resolve_preset_name("stained_glass") == "translucent_crystal"
+
+    # Castle template manifest + verify/materials.yml + JS syntax & exports
+    cm_doc = yaml.safe_load((ROOT / "scripts/templates/castle_v1/manifest.yml").read_text(encoding="utf-8"))
+    for k in expected_true:
+        assert cm_doc["render_fx"].get(k) is True, f"castle template missing {k}"
+    mats_doc = yaml.safe_load((ROOT / "verify/materials.yml").read_text(encoding="utf-8"))
+    cls_names = {c["name"] for c in mats_doc["styles"]["modern_flat"]["classes"]}
+    assert {"translucent_foliage", "water_reflective", "translucent_crystal"}.issubset(cls_names)
+
+    fx_src = (ROOT / "verify/web/fx_pipeline.mjs").read_text(encoding="utf-8")
+    for sym in (
+        "resolveFxConfig",
+        "enhancePbrMaterials",
+        "createCascadedShadowRig",
+        "createVolumetricAtmosphere",
+        "createInstancedFloraAndPetals",
+        "createFxPostPipeline",
+    ):
+        assert f"export function {sym}" in fx_src, sym
+    if shutil.which("node"):
+        for js_name in ("fx_pipeline.mjs", "harness.mjs", "castle_shots_page.mjs", "shots_page.mjs", "video_stage_page.mjs", "castle_shots.mjs", "render_shots.mjs"):
+            res = subprocess.run(["node", "--check", str(ROOT / "verify/web" / js_name)], capture_output=True, text=True)
+            assert res.returncode == 0, f"{js_name} syntax check failed: {res.stderr}"
+
+
+def test_prepare_neural_full_glb_bakes_orm_and_occlusion_maps() -> None:
+    """Verify prepare_neural_full_glb emits baseColor, normal, metallicRoughness, and occlusion maps."""
+    import hybrid_front as hf
+    with tempfile.TemporaryDirectory() as td:
+        td_p = Path(td)
+        raw_p = td_p / "raw.glb"
+        out_p = td_p / "out.glb"
+        pos = np.array([[0.0, 0.0, 0.2], [0.2, 0.0, 0.0], [0.0, 0.6, 0.0], [-0.2, 0.0, 0.0]], dtype=np.float32)
+        tris = np.array([[0, 1, 2], [0, 2, 3], [1, 3, 2], [0, 3, 1]], dtype=np.uint32)
+        cols = np.array([[0.8, 0.5, 0.3], [0.4, 0.4, 0.4], [0.9, 0.8, 0.7], [0.3, 0.3, 0.3]], dtype=np.float32)
+        buf = bytearray()
+        bvs, accs = [], []
+        for arr, atype, ctype in ((pos, "VEC3", 5126), (cols, "VEC3", 5126), (tris.reshape(-1), "SCALAR", 5125)):
+            raw = arr.tobytes()
+            off = len(buf)
+            buf.extend(raw)
+            bvs.append({"buffer": 0, "byteOffset": off, "byteLength": len(raw)})
+            accs.append({"bufferView": len(bvs) - 1, "componentType": ctype, "count": int(arr.shape[0]), "type": atype})
+        gltf = {
+            "asset": {"version": "2.0"},
+            "scene": 0,
+            "scenes": [{"nodes": [0]}],
+            "nodes": [{"mesh": 0}],
+            "meshes": [{"primitives": [{"attributes": {"POSITION": 0, "COLOR_0": 1}, "indices": 2}]}],
+            "accessors": accs,
+            "bufferViews": bvs,
+            "buffers": [{"byteLength": len(buf)}],
+        }
+        hf.write_glb_raw(raw_p, gltf, bytes(buf))
+        res = hf.prepare_neural_full_glb(raw_p, out_p, bake_size=128)
+        assert res["roughness_texture"] is True
+        assert res["occlusion_texture"] is True
+        out_gltf, _, _ = hf.load_glb_raw(out_p)
+        mat = out_gltf["materials"][0]
+        pbr = mat["pbrMetallicRoughness"]
+        assert pbr["roughnessFactor"] <= 0.6
+        assert "baseColorTexture" in pbr
+        assert "metallicRoughnessTexture" in pbr
+        assert "normalTexture" in mat
+        assert "occlusionTexture" in mat
+
+
 if __name__ == "__main__":
     tests = [
         test_stage2_prompt_is_archetype_aware_without_fixed_asset_quotas,
@@ -3432,6 +3535,8 @@ if __name__ == "__main__":
         test_triposr_fast_runner_cli_and_chunk_size,
         test_triposr_native_pos_x_front_preserved_and_smart_uv_overridden,
         test_neural_full_high_budget_and_retry_forwarding,
+        test_render_fx_pipeline_presets_and_manifest_schema,
+        test_prepare_neural_full_glb_bakes_orm_and_occlusion_maps,
     ]
     for test in tests:
         test()

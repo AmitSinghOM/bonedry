@@ -5,6 +5,13 @@
 // blendshapes, and broadcast subtitle overlays.
 import * as THREE from './vendor/three.module.js';
 import { GLTFLoader } from './vendor/GLTFLoader.js';
+import {
+  resolveFxConfig,
+  enhancePbrMaterials,
+  createVolumetricAtmosphere,
+  createInstancedFloraAndPetals,
+  createFxPostPipeline,
+} from './fx_pipeline.mjs';
 
 const HDRI_PRESETS = {
   warm_cafe_hdri: { bg: 0x241c16, key: 0xffe4c4, fill: 0x8bb6e8, rim: 0xff9a52, floor: 0x2d241e },
@@ -545,7 +552,22 @@ async function boot() {
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera(40, width / height, 0.05, 160);
 
+  const fx = resolveFxConfig(params.get('fx') || plan.render_fx, (plan.environment_spec && plan.environment_spec.biome && plan.environment_spec.biome !== 'studio') ? 'cinematic' : 'character');
   const envCtrl = buildProceduralEnvironment(scene, plan.environment_spec || { biome: 'studio' }, palette, renderer, isSoftwareGl);
+  const stageCenter = new THREE.Vector3(0, 1.2, 0);
+  const stageSize = new THREE.Vector3(12, 6, 12);
+  const stageBox = new THREE.Box3(new THREE.Vector3(-6, 0, -6), new THREE.Vector3(6, 6, 6));
+  const sunDir = new THREE.Vector3(9.0, 14.0, -10.0).normalize();
+  const stageAtmoFx = createVolumetricAtmosphere(scene, stageCenter, stageSize, 14.0, sunDir, fx, {
+    fogColor: palette.fog_color || 0x1a2232,
+    fogDensity: 0.008,
+    rayOpacity: 0.048,
+    shaftCount: 4,
+  });
+  const stagePetalFx = (envCtrl.biome === 'forest' || envCtrl.biome === 'grassland' || envCtrl.biome === 'citadel' || envCtrl.biome === 'ruins')
+    ? createInstancedFloraAndPetals(scene, stageBox, stageCenter, stageSize, 12.0, 0.1, { ...fx, gpu_instancing: false, particle_petals: true }, { petalCount: 95 })
+    : { update() {} };
+  const actorPbrControllers = [];
 
   const loader = new GLTFLoader();
   const actorDefs = (plan.actors && plan.actors.length > 0)
@@ -599,6 +621,7 @@ async function boot() {
       }
     });
 
+    actorPbrControllers.push(enhancePbrMaterials(root, renderer, fx, { sunDir }));
     scene.add(group);
 
     const clips = gltf.animations || [];
@@ -694,6 +717,7 @@ async function boot() {
     return { jawOpen: 0.0, mouthClose: 0.8, mouthFunnel: 0.0, mouthPucker: 0.0 };
   }
 
+  const stagePostFx = createFxPostPipeline(renderer, scene, camera, width, height, fx);
   const _lookPos = new THREE.Vector3();
 
   function renderAt(t) {
@@ -798,7 +822,10 @@ async function boot() {
       captionEl.style.display = 'none';
     }
 
-    renderer.render(scene, camera);
+    for (const ac of actorPbrControllers) ac.update(t);
+    stageAtmoFx.update(t);
+    stagePetalFx.update(t);
+    stagePostFx.render(t > 0.25 ? 0.55 : 0.0);
     return {
       ok: true,
       t,

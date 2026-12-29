@@ -1203,6 +1203,15 @@ def prepare_neural_full_glb(
     alb_rgb, dom_rgb = _bake_vertex_colors_rgb(uvs, cols, fallback_rgb=fallback_rgb, size=bake_size, tris=tris)
     png_bytes = _encode_rgb_png(np.clip(alb_rgb * 255.0, 0, 255).astype(np.uint8))
     nrm_png_bytes = _bake_sobel_normal_png(alb_rgb, strength=2.4)
+    # Packed glTF ORM texture: R = cavity AO, G = micro-detail roughness map, B = metallic
+    luma_m = (0.299 * alb_rgb[:, :, 0] + 0.587 * alb_rgb[:, :, 1] + 0.114 * alb_rgb[:, :, 2]).astype(np.float32)
+    gx_m = np.abs(np.roll(luma_m, -1, axis=1) - np.roll(luma_m, 1, axis=1))
+    gy_m = np.abs(np.roll(luma_m, -1, axis=0) - np.roll(luma_m, 1, axis=0))
+    grad_m = np.clip(np.hypot(gx_m, gy_m) * 3.5, 0.0, 1.0)
+    ao_chan = np.clip(0.68 + 0.32 * luma_m - 0.18 * grad_m, 0.45, 1.0)
+    rough_chan = np.clip(0.86 + 0.14 * (1.0 - grad_m) - 0.12 * (luma_m - 0.5), 0.70, 1.0)
+    orm_rgb = np.stack([ao_chan, rough_chan, np.full_like(ao_chan, 0.03)], axis=-1)
+    orm_png_bytes = _encode_rgb_png(np.clip(orm_rgb * 255.0, 0, 255).astype(np.uint8))
     flat_idx = tris.reshape(-1).astype(np.uint32)
 
     buf = bytearray()
@@ -1242,6 +1251,7 @@ def prepare_neural_full_glb(
     idx_acc = add_arr(flat_idx, "SCALAR", 5125, 34963)
     img_bv = add_bytes(png_bytes)
     nrm_img_bv = add_bytes(nrm_png_bytes)
+    orm_img_bv = add_bytes(orm_png_bytes)
 
     out_gltf: dict[str, Any] = {
         "asset": {"version": "2.0", "generator": "agentrig-neural-full"},
@@ -1264,17 +1274,21 @@ def prepare_neural_full_glb(
                 "baseColorTexture": {"index": 0},
                 "metallicFactor": 0.03,
                 "roughnessFactor": 0.58,
+                "metallicRoughnessTexture": {"index": 2},
             },
             "normalTexture": {"index": 1, "scale": 0.90},
+            "occlusionTexture": {"index": 2, "strength": 0.85},
         }],
         "samplers": [{"magFilter": 9729, "minFilter": 9987, "wrapS": 33071, "wrapT": 33071}],
         "images": [
             {"bufferView": img_bv, "mimeType": "image/png"},
             {"bufferView": nrm_img_bv, "mimeType": "image/png"},
+            {"bufferView": orm_img_bv, "mimeType": "image/png"},
         ],
         "textures": [
             {"sampler": 0, "source": 0},
             {"sampler": 0, "source": 1},
+            {"sampler": 0, "source": 2},
         ],
         "accessors": accs,
         "bufferViews": bvs,
@@ -1290,8 +1304,10 @@ def prepare_neural_full_glb(
         "triangle_count": int(len(tris)),
         "vertex_count": int(len(pos)),
         "front_tint": dom_rgb,
-        "images": 2,
+        "images": 3,
         "normal_texture": True,
+        "roughness_texture": True,
+        "occlusion_texture": True,
         "polished_by_kit": polished_by_kit,
         "aligned_yaw_deg": aligned_yaw_deg,
         "bounds_yup": {"min": nmin, "max": nmax},

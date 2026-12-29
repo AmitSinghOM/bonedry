@@ -5,6 +5,14 @@
 
 import * as THREE from './vendor/three.module.js';
 import { GLTFLoader } from './vendor/GLTFLoader.js';
+import {
+  resolveFxConfig,
+  enhancePbrMaterials,
+  createCascadedShadowRig,
+  createVolumetricAtmosphere,
+  createInstancedFloraAndPetals,
+  createFxPostPipeline,
+} from './fx_pipeline.mjs';
 
 function _studioGradient() {
   const w = 128;
@@ -64,29 +72,7 @@ loader.load(glbUrl, (gltf) => {
   renderer.domElement.style.display = 'block';
   document.body.appendChild(renderer.domElement);
 
-  // Enable texture anisotropy (capped to the hardware maximum) so PBR maps reads
-  // crisply at the steep grazing angles the turnaround cameras hit.
-  const maxAniso = Math.min(8, renderer.capabilities.getMaxAnisotropy());
-  scene.traverse((obj) => {
-    if (!obj.isMesh) return;
-    obj.frustumCulled = false;
-    obj.castShadow = true;
-    obj.receiveShadow = true;
-    const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
-    for (const mat of mats) {
-      if (!mat) continue;
-      let touched = false;
-      for (const key of ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'aoMap', 'emissiveMap']) {
-        const tex = mat[key];
-        if (tex && tex.anisotropy < maxAniso) {
-          tex.anisotropy = maxAniso;
-          tex.needsUpdate = true;
-          touched = true;
-        }
-      }
-      if (touched) mat.needsUpdate = true;
-    }
-  });
+  const fx = resolveFxConfig(params.get('fx'), 'character');
   scene.updateMatrixWorld(true);
 
   const bbox = new THREE.Box3().setFromObject(scene);
@@ -126,33 +112,26 @@ loader.load(glbUrl, (gltf) => {
   plinth.castShadow = false;
   rootScene.add(plinth);
 
-  rootScene.add(new THREE.HemisphereLight(0xeef4ff, 0x222938, 0.58));
-  const key = new THREE.DirectionalLight(0xfff6ea, 2.35);
-  key.position.set(centre.x + maxDim * 1.5, yFloor + maxDim * 2.1, centre.z + maxDim * 1.25);
-  key.target.position.copy(centre);
-  key.castShadow = true;
-  key.shadow.mapSize.set(2048, 2048);
-  const shadowSpan = Math.max(maxDim * 0.95, 0.5);
-  key.shadow.camera.near = Math.max(0.04, maxDim * 0.25);
-  key.shadow.camera.far = maxDim * 6.5;
-  key.shadow.camera.left = -shadowSpan;
-  key.shadow.camera.right = shadowSpan;
-  key.shadow.camera.top = shadowSpan;
-  key.shadow.camera.bottom = -shadowSpan;
-  key.shadow.bias = -0.0003;
-  key.shadow.normalBias = Math.max(0.0008, maxDim * 0.004);
-  key.shadow.radius = 2;
-  rootScene.add(key);
-  rootScene.add(key.target);
-
-  const fill = new THREE.DirectionalLight(0x8fb8ff, 0.78);
-  fill.position.set(centre.x - maxDim * 1.2, yFloor + maxDim * 0.9, centre.z - maxDim * 1.3);
-  rootScene.add(fill);
-
-  const rim = new THREE.DirectionalLight(0xffddb0, 1.32);
-  rim.position.set(centre.x - maxDim * 1.65, yFloor + maxDim * 1.35, centre.z + maxDim * 0.65);
-  rootScene.add(rim);
-
+  const shadowRig = createCascadedShadowRig(rootScene, centre, size, maxDim, fx, {
+    sunX: maxDim * 1.5,
+    sunY: maxDim * 2.1,
+    sunZ: maxDim * 1.25,
+    hemiIntensity: 0.58,
+    fillIntensity: 0.78,
+    rimIntensity: 1.35,
+    keyIntensity: 2.35,
+  });
+  const pbrFx = enhancePbrMaterials(scene, renderer, fx, { sunDir: shadowRig.sunDir });
+  const atmoFx = createVolumetricAtmosphere(rootScene, centre, size, maxDim, shadowRig.sunDir, fx, {
+    fogColor: 0x161c28,
+    fogDensity: Math.min(0.014, 0.14 / Math.max(maxDim, 2.5)),
+    rayOpacity: 0.055,
+  });
+  const instFx = createInstancedFloraAndPetals(rootScene, bbox, centre, size, maxDim, yFloor, fx, {
+    scatterGroundTufts: Boolean(fx.gpu_instancing && fx.translucent_leaves),
+    tuftCount: 90,
+    petalCount: 90,
+  });
   const clips = gltf.animations || [];
   const mixer = new THREE.AnimationMixer(scene);
   const findClip = (names) => {
@@ -169,6 +148,7 @@ loader.load(glbUrl, (gltf) => {
   const fovDeg = 36;
   const near = Math.max(0.02, maxDim * 0.001);
   const camera = new THREE.PerspectiveCamera(fovDeg, W / H, near, maxDim * 30);
+  const postFx = createFxPostPipeline(renderer, rootScene, camera, W, H, fx);
   const d = (radius / Math.tan((fovDeg * Math.PI) / 360)) * 1.12;
   const cx = centre.x;
   const cy = yFloor + size.y * 0.50;
@@ -195,6 +175,7 @@ loader.load(glbUrl, (gltf) => {
   window.__STUDIO__ = {
     ready: true,
     ok: true,
+    fx,
     size: [size.x, size.y, size.z],
     clips: clips.map((c) => c.name),
     views: viewSpecs.map((v) => ({ name: v.name, clip: v.clip ? v.clip.name : '' })),
@@ -207,10 +188,15 @@ loader.load(glbUrl, (gltf) => {
         action.reset().play();
         mixer.setTime(vs.clip.duration * vs.frac);
       }
+      const fxPhase = idx * 0.32 + (vs.frac || 0) * 1.5;
+      pbrFx.update(fxPhase);
+      atmoFx.update(fxPhase);
+      instFx.update(fxPhase);
       rootScene.updateMatrixWorld(true);
       camera.position.set(...vs.pos);
       camera.lookAt(...vs.target);
-      renderer.render(rootScene, camera);
+      shadowRig.focusNearTarget(new THREE.Vector3(...vs.target));
+      postFx.render(0.0);
       return true;
     },
   };

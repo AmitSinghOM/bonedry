@@ -6,6 +6,24 @@ preserve_source_mesh: true
 pipeline_mode: direct_mesh
 rig: direct_mesh_rigid
 render_mode: architecture
+render_fx:
+  profile: castle
+  cascaded_shadows: true
+  albedo_maps: true
+  roughness_maps: true
+  ao_maps: true
+  gpu_instancing: true
+  translucent_leaves: true
+  particle_petals: true
+  cloth_simulation: true
+  screen_space_reflection: true
+  volumetric_fog: true
+  rim_light: true
+  motion_blur: true
+  bloom: true
+  subsurface_scattering: true
+  contact_shadows: true
+  aerial_perspective: true
 fps: 30
 design_spec: design_spec.yml
 reference_image: docs/agentrig/refs/castle_ref_1.jpg

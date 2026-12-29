@@ -33,3 +33,4 @@ rigging, refinement, and multi-engine verification pipeline (`direct_mesh` + loc
 - `verify/improve/`: 5-stage scaffold, local TripoSR/GPU 3D (`local_gen3d.py`, `hybrid_front.py`), Cloud->Local handoff + Caveman (`cloud_local_handoff.py`), VLM critic & evolutionary improve loop (`run_improve.py`).
 - `recipes/`: Verified shipped assets (`oak_tree/v1/`, etc.).
 - `docs/agentrig/` & `.claude/skills/agentrig/`: Cross-agent AgentRig skill definitions and showcase gallery.
+- `verify/web/fx_pipeline.mjs`: Shared Three.js next-gen PBR & FX suite (cascaded shadows, albedo/roughness/AO maps, GPU instancing, translucent leaves SSS, particle petals, cloth simulation, SSR, volumetric fog/god-rays, rim light, motion blur, bloom) driven by `manifest.yml` `render_fx`.

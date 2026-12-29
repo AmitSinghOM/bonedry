@@ -14,7 +14,7 @@ import { dirname, join, resolve, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 
-import { vendor, serve, launchBrowser } from './harness.mjs';
+import { vendor, serve, launchBrowser, readManifestFx } from './harness.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 
@@ -27,6 +27,7 @@ function parseArgs(argv) {
     else if (a === '--outdir') out.outdir = argv[++i];
     else if (a === '--json') out.json = argv[++i];
     else if (a === '--mode') out.mode = argv[++i];
+    else if (a === '--fx') out.fx = argv[++i];
     else if (a === '--timeout') out.timeout = Number(argv[++i]) * 1000;
   }
   return out;
@@ -116,6 +117,7 @@ async function main() {
     const fwd = [join(HERE, 'castle_shots.mjs'), '--file', glbPath];
     if (args.outdir) fwd.push('--outdir', args.outdir);
     if (args.json) fwd.push('--json', args.json);
+    if (args.fx) fwd.push('--fx', args.fx);
     const res = spawnSync(process.execPath, fwd, { stdio: 'inherit' });
     return res.status ?? 1;
   }
@@ -141,7 +143,9 @@ async function main() {
     await page.setViewportSize({ width: 1280, height: 960 });
     page.on('console', (m) => { if (m.type() === 'error') console.error(`[page:error] ${m.text()}`); });
     page.on('pageerror', (e) => console.error(`[pageerror] ${e.message}`));
-    const url = `http://127.0.0.1:${server.address().port}/shots.html?glb=/glb`;
+    const fxSpec = args.fx || await readManifestFx(glbPath) || (args.mode === 'architecture' ? 'architecture' : '');
+    const fxQuery = fxSpec ? `&fx=${encodeURIComponent(typeof fxSpec === 'string' ? fxSpec : JSON.stringify(fxSpec))}` : '';
+    const url = `http://127.0.0.1:${server.address().port}/shots.html?glb=/glb${fxQuery}`;
     await page.goto(url, { waitUntil: 'domcontentloaded' });
 
     const timeout = args.timeout || 180000;
