@@ -3388,7 +3388,9 @@ def test_neural_full_high_budget_and_retry_forwarding() -> None:
 
 def test_render_fx_pipeline_presets_and_manifest_schema() -> None:
     """Verify render_fx schema, castle flagship FX, new presets, and ORM texture packing."""
+    import shutil
     import subprocess
+    import yaml
     fx_castle = bs.synthesize_render_fx("architecture", "Medieval Castle", "moat, banners, foliage")
     expected_true = (
         "cascaded_shadows",
