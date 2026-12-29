@@ -3623,6 +3623,129 @@ def test_neural_polish_variants_and_preserved_mesh_scoring() -> None:
         assert v0_man["render_fx"]["rim_light"] is True
         assert ri._recipe_source_fingerprint(rdir, man) != ri._recipe_source_fingerprint(vars_out[0].recipe_dir, v0_man)
 
+
+def test_reference_image_strict_scope_no_hardcoding() -> None:
+    """Verify ANY reference-image asset builds/judges strictly what is in the image without extra body/limb assumptions or wasted Stage-1 skeleton LLM calls."""
+    import yaml
+    import judge_vision as jv
+
+    # 1. Arbitrary subject name (no hardcoded head/bust keyword) with reference_image_file avoids body/limb/tail/wing questions
+    noisy_custom = [
+        {"id": "extra_legs", "view": "side_profile", "q": "Does the character stand upright on two legs with articulated arms and torso?", "want": "yes"},
+        {"id": "snake_hair", "view": "front", "q": "Does the sculpture preserve the coiled detail visible in the reference image?", "want": "yes"},
+    ]
+    man = bs.synthesize_manifest(
+        "Mythic Relic", "mythic_relic", "prop_creature", ["idle"], None,
+        brief="Carved stone carving matching reference image",
+        custom_questions=noisy_custom,
+        reference_image_file="ref_front.png",
+        neural_full_glb="assets/neural_full.glb",
+    )
+    q_text = "\n".join(q["q"] for q in man["judge_questions"]).lower()
+    assert "without inventing unrequested extra body parts" in q_text, q_text
+    for bad in ("two legs", "four distinct legs", "rear/tail", "limbs, wings", "torso", "fat belly"):
+        assert bad not in q_text, (bad, q_text)
+    assert any(q["id"] == "snake_hair" for q in man["judge_questions"]), man["judge_questions"]
+
+    # 2. _run_five_stage_once with neural_full_mode + reference_image skips plan_asset_skeleton() completely
+    with tempfile.TemporaryDirectory() as td:
+        tmp = Path(td)
+        rdir = tmp / "mythic_relic" / "v1"
+        (rdir / "assets").mkdir(parents=True)
+        (rdir / "assets" / "neural_full.glb").write_bytes(b"glTF" + b"\x00" * 16)
+        ref_img = rdir / "ref_front.png"
+        ref_img.write_bytes(b"png")
+
+        dummy_p = prov.Provider(id="mock_p", kind="openai", base_url="http://127.0.0.1:9999/v1", model="mock-llm")
+        dummy_m = prov.TextModel(provider=dummy_p, model="mock-llm")
+
+        orig_plan = bs.plan_asset_skeleton
+        orig_comp = bs.compare_final_against_spec
+        orig_kit = bs.find_kit_binary
+        orig_vlm = bs._inspect_reference_image_with_vlm
+        plan_calls = {"n": 0}
+        try:
+            bs._inspect_reference_image_with_vlm = lambda *_a, **_kw: ("Stone head carving only, no torso or body shown.", dummy_p)
+
+            def _forbidden_plan(*_a: Any, **_kw: Any) -> Any:
+                plan_calls["n"] += 1
+                raise AssertionError("plan_asset_skeleton must be skipped for reference_image + neural_full_mode")
+
+            bs.plan_asset_skeleton = _forbidden_plan
+            bs.find_kit_binary = lambda _r=None: None
+            bs.compare_final_against_spec = lambda *_a, **_kw: ({
+                "status": "pass",
+                "passed": 6,
+                "total": 6,
+                "overall_score": 88.0,
+                "threshold_passed": True,
+                "missed_points": [],
+                "handoff_directives": [],
+                "guidance": [],
+                "renders": [],
+            }, dummy_p)
+
+            spec, _sk, _bp, _cmp, slog, _jp = bs._run_five_stage_once(
+                "Mythic Relic", "mythic_relic", "prop_creature", rdir,
+                brief="Stone carving",
+                ordered_attempts=[dummy_m],
+                remote_ms=[dummy_m],
+                skill_lessons="",
+                providers_path=None,
+                repo_root=ROOT,
+                verify_gate=False,
+                min_overall_score=50.0,
+                judge_provider=dummy_p,
+                reference_image=ref_img,
+                explicit_reference=True,
+                neural_full_mode=True,
+            )
+            assert plan_calls["n"] == 0, plan_calls
+            assert slog["stage1_design_spec"]["mode"] == "reference_direct_bypassed_skeleton_llm", slog
+            sp_q = "\n".join(str(x.get("q") or "") for x in (spec.get("saved_points") or [])).lower()
+            assert "limbs" not in sp_q and "torso" not in sp_q, sp_q
+
+            # 3. upgrade_resumed_manifest_questions cleans stale leg/torso questions on any recipe with reference_image
+            mp = rdir / "manifest.yml"
+            mp.write_text(yaml.safe_dump({
+                "id": "mythic_relic/v1",
+                "reference_image": "ref_front.png",
+                "brief": "Stone carving matching reference image",
+                "judge_questions": [
+                    {"id": "side_profile_layout", "view": "side_profile", "q": "Does the torso connect cleanly to four distinct legs and tail?", "want": "yes"},
+                ],
+            }, sort_keys=False), encoding="utf-8")
+            assert bs.upgrade_resumed_manifest_questions(mp) is True
+            upgraded = yaml.safe_load(mp.read_text(encoding="utf-8"))
+            up_q = "\n".join(q["q"] for q in upgraded["judge_questions"]).lower()
+            assert "torso" not in up_q and "legs" not in up_q and "tail" not in up_q, up_q
+        finally:
+            bs.plan_asset_skeleton = orig_plan
+            bs.compare_final_against_spec = orig_comp
+            bs.find_kit_binary = orig_kit
+            bs._inspect_reference_image_with_vlm = orig_vlm
+
+    # 4. judge_vision.critique_visual_defects does not force rear/tail/wings/legs rules on reference_image assets
+    captured_prompts: list[str] = []
+    orig_ask = jv.ask_image
+    try:
+        jv.ask_image = lambda _img, prompt, *_a, **_kw: (captured_prompts.append(prompt) or '{"perceived_subject": "stone carving", "silhouette_match": 90, "defects": [], "guidance": [], "aesthetic_score": 8, "craftsmanship_score": 88, "summary": "solid"}')
+        with tempfile.TemporaryDirectory() as td2:
+            png = Path(td2) / "three_quarter.png"
+            png.write_bytes(b"png")
+            jv.critique_visual_defects(
+                {"id": "mythic_relic/v1", "reference_image": "ref_front.png"},
+                [png],
+                "key",
+                endpoint="https://example.invalid/v1/chat/completions",
+            )
+            assert captured_prompts, "expected ask_image call"
+            assert "rear/tail extends visibly backward" not in captured_prompts[0]
+            assert "never mark missing legs, torso" in captured_prompts[0].lower()
+    finally:
+        jv.ask_image = orig_ask
+
+
 if __name__ == "__main__":
     tests = [
         test_stage2_prompt_is_archetype_aware_without_fixed_asset_quotas,
@@ -3676,6 +3799,7 @@ if __name__ == "__main__":
         test_prepare_neural_full_glb_bakes_orm_and_occlusion_maps,
         test_bust_head_judge_questions_and_spec_dedup,
         test_neural_polish_variants_and_preserved_mesh_scoring,
+        test_reference_image_strict_scope_no_hardcoding,
     ]
     for test in tests:
         test()

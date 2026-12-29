@@ -1493,23 +1493,42 @@ def critique_visual_defects(manifest: dict, image_paths: list[Path], api_key: st
     desc = str(manifest.get("description") or "").strip()
     rig_hint = str(manifest.get("rig") or "").strip()
     ctx = f" ({desc})" if desc else (f" (rig={rig_hint})" if rig_hint else "")
+    _has_ref_scope = bool(
+        manifest.get("reference_image")
+        or manifest.get("preserve_source_mesh")
+        or manifest.get("neural_full_glb")
+    )
+    if _has_ref_scope:
+        _crit_body = (
+            "1. BLIND SILHOUETTE & REFERENCE SCOPE CHECK (`perceived_subject` & `silhouette_match` 0-100): Looking ONLY at the render, "
+            "what does this 3D model read as at first glance? Evaluate ONLY the requested subject/reference scope — NEVER mark missing legs, torso, "
+            "tail, wings, or body parts as defects if the subject/reference depicts only a head, bust, partial figure, or standalone prop.\n"
+            "2. 3D CONTINUITY, DEPTH & ATTACHMENT: Check coherent 3D depth across front, side, and back views, clean proportions, and zero detached or floating fragments.\n"
+            "3. SURFACE CRAFT & PBR CONTRAST: Check albedo clarity, sculpted normal relief, roughness/metallic contrast, cavity shading, and realistic lighting; "
+            "score overall `craftsmanship_score` 0-100 (0-55 broken/wrong silhouette, 56-75 basic blockout, 76-88 solid game-ready, 89-95 studio layered silhouette/PBR, 96-99 near-flawless).\n"
+            "4. ACTIONABLE LOOK-DEV / REPAIR GUIDANCE (`guidance`): Give 2-3 concise, concrete directives only for genuine visible defects.\n"
+        )
+    else:
+        _crit_body = (
+            "1. BLIND SILHOUETTE CHECK (`perceived_subject` & `silhouette_match` 0-100): Looking ONLY at the render without assuming the label, "
+            "what does this 3D model ACTUALLY resemble at first glance (e.g. if a dragon looks like a plump chicken/egg with a beak, say so explicitly)? "
+            "Score `silhouette_match` below 65 if it reads as the wrong creature/object, a round blob, or is missing iconic appendages.\n"
+            "2. APPENDAGE DIRECTION, PROPORTIONS & CLEARANCE: Check whether every major appendage extends in the right 3D direction — "
+            "(a) rear/tail extends visibly backward (-X) rather than missing or folded forward inside the torso, "
+            "(b) wings/arms/fins fan outward laterally (+-Y) with flat planar membranes/blades rather than vertical sticks or revolved cups, "
+            "(c) legs/supports visibly lift the body off the ground plane (`Z=0`) rather than stubby feet buried under a fat ground-scraping belly, "
+            "(d) head/snout/focal front has accurate sculpted geometry (no cone beak unless a bird).\n"
+            "3. SEAMS, ATTACHMENT & FACING: Flag any detached/floating necks, heads, limbs, or props, backwards/hidden features, or interpenetrating overlaps.\n"
+            "4. SURFACE CRAFT & PBR CONTRAST: Flag oversized bloated ovals, raw blocks, or noisy clashing textures; score overall `craftsmanship_score` 0-100 "
+            "(0-55 broken/wrong silhouette, 56-75 basic blockout, 76-88 solid game-ready, 89-95 studio layered silhouette/PBR, 96-99 near-flawless).\n"
+            "5. ACTIONABLE DIRECTOR GUIDANCE (`guidance`): Give 2-3 concise, concrete structural/rotation/proportion directives to fix the biggest defects first.\n"
+        )
     q = (
         f"Critique the 3D quality and visual fidelity of this `{rid}`{ctx} asset across all visible views as a Lead 3D Technical Artist "
         "so a decision model can guide exact geometric fixes.\n"
         "Answer these detailed diagnostic questions in your JSON:\n"
-        "1. BLIND SILHOUETTE CHECK (`perceived_subject` & `silhouette_match` 0-100): Looking ONLY at the render without assuming the label, "
-        "what does this 3D model ACTUALLY resemble at first glance (e.g. if a dragon looks like a plump chicken/egg with a beak, say so explicitly)? "
-        "Score `silhouette_match` below 65 if it reads as the wrong creature/object, a round blob, or is missing iconic appendages.\n"
-        "2. APPENDAGE DIRECTION, PROPORTIONS & CLEARANCE: Check whether every major appendage extends in the right 3D direction — "
-        "(a) rear/tail extends visibly backward (-X) rather than missing or folded forward inside the torso, "
-        "(b) wings/arms/fins fan outward laterally (+-Y) with flat planar membranes/blades rather than vertical sticks or revolved cups, "
-        "(c) legs/supports visibly lift the body off the ground plane (`Z=0`) rather than stubby feet buried under a fat ground-scraping belly, "
-        "(d) head/snout/focal front has accurate sculpted geometry (no cone beak unless a bird).\n"
-        "3. SEAMS, ATTACHMENT & FACING: Flag any detached/floating necks, heads, limbs, or props, backwards/hidden features, or interpenetrating overlaps.\n"
-        "4. SURFACE CRAFT & PBR CONTRAST: Flag oversized bloated ovals, raw blocks, or noisy clashing textures; score overall `craftsmanship_score` 0-100 "
-        "(0-55 broken/wrong silhouette, 56-75 basic blockout, 76-88 solid game-ready, 89-95 studio layered silhouette/PBR, 96-99 near-flawless).\n"
-        "5. ACTIONABLE DIRECTOR GUIDANCE (`guidance`): Give 2-3 concise, concrete structural/rotation/proportion directives to fix the biggest defects first.\n"
-        "Think briefly (<120 words of internal thought) before outputting JSON.\n"
+        + _crit_body
+        + "Think briefly (<120 words of internal thought) before outputting JSON.\n"
         + (
             "\nAlso score each discovered asset part individually (0-100) and state concisely what is missing "
             "for that part to reach 100 (leave missing empty if 98-100): "
@@ -1732,6 +1751,7 @@ def compare_render_to_reference(
         }
     q = (
         f"Compare LEFT (`REFERENCE IMAGE`) vs the RIGHT panel(s) (`GENERATED 3D FRONT` / `GENERATED 3D 3/4` / `GENERATED 3D RENDER`) for `{subject_name}`{desc}.\n"
+        "Judge strictly against what is shown in LEFT: ONLY expect what is visibly depicted in LEFT (plus explicit brief notes) — NEVER penalize for unshown body, torso, legs, wings, tail, or background props not present in LEFT.\n"
         "Be strictly objective — do NOT inflate the score:\n"
         "- 0-35: wrong shape/silhouette, broken/floating proportions, or wrong main color/subject vs LEFT.\n"
         "- 36-59: loosely same category but noticeably diverges from LEFT in proportions, stance, key features, or colors.\n"

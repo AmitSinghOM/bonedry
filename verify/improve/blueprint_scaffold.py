@@ -4969,7 +4969,70 @@ def synthesize_manifest(
     _clean_brief_for_q = _clean_judge_question_text(_strip_injected_brief_annotations(brief))
     brief_hint = f" ({_clean_brief_for_q[:120]})" if _clean_brief_for_q else ""
 
-    if archetype == "quadruped":
+    if reference_image_file:
+        questions = [
+            {
+                "id": "subject_identity",
+                "view": "three_quarter",
+                "q": (
+                    f"Does the 3D render match the exact subject, silhouette, and proportions shown in the reference image "
+                    f"for {label}{brief_hint} without inventing unrequested extra body parts?"
+                ),
+                "want": "yes",
+            },
+            {
+                "id": "reference_features",
+                "view": "front",
+                "q": (
+                    f"From the primary front view, does the {label} preserve the defining sculptural forms, contours, "
+                    f"and visible features shown in the reference image?"
+                ),
+                "want": "yes",
+            },
+            {
+                "id": "side_profile_layout",
+                "view": "side_profile",
+                "q": (
+                    f"In side profile, does the {label} show coherent 3D depth and natural back/side continuation "
+                    f"consistent with the reference image rather than a flattened sheet or distorted rear?"
+                ),
+                "want": "yes",
+            },
+            {
+                "id": "ground_and_clearance",
+                "view": "side_profile",
+                "q": (
+                    f"Does the {label} rest cleanly on the ground plane with intact silhouette proportions "
+                    f"and no stray floating fragments?"
+                ),
+                "want": "yes",
+            },
+            {
+                "id": "sculpted_silhouette",
+                "view": "three_quarter",
+                "q": (
+                    f"Does the {label} show crisp sculpted relief and realistic PBR albedo, normal, roughness, "
+                    f"and cavity shading matching the reference image?"
+                ),
+                "want": "yes",
+            },
+            {
+                "id": "coherent_body",
+                "view": "beauty",
+                "q": (
+                    f"Does the {label} form one cohesive 3D asset matching only the scope visible in the reference image "
+                    f"with zero stray floating pieces?"
+                ),
+                "want": "yes",
+            },
+            {
+                "id": "not_a_mechanical_part",
+                "view": "beauty",
+                "q": "Is the subject an unrelated flat rectangular plate with circular holes?",
+                "want": "no",
+            },
+        ]
+    elif archetype == "quadruped":
         questions = [
             {
                 "id": "subject_identity",
@@ -5232,6 +5295,11 @@ def synthesize_manifest(
         valid_views = {"three_quarter", "side_profile", "front", "back", "upper_closeup", "beauty", "opposite_three_quarter"}
         is_bust = _is_bust_head_subject(label, brief)
         _mismatched_bust_re = re.compile(r"\b(?:rear/tail|limbs, wings|turrets|under-body leg/support clearance|fat belly scraping)\b", re.I)
+        _body_parts_scope_re = re.compile(
+            r"\b(?:torso|pelvis|waist|hips?|thighs?|shins?|legs?|arms?|hands?|feet|paws?|hooves|tail|wings?|belly|turrets?)\b",
+            re.I,
+        )
+        _explicit_scope_blob = f"{label} {_clean_brief_for_q}".lower()
         inserted: list[dict[str, str]] = []
         for idx_q, cq in enumerate(custom_questions[:8]):
             if not isinstance(cq, dict):
@@ -5241,6 +5309,13 @@ def synthesize_manifest(
                 continue
             if is_bust and _mismatched_bust_re.search(qtxt):
                 continue
+            if reference_image_file:
+                _unrequested = [
+                    tok for tok in _body_parts_scope_re.findall(qtxt.lower())
+                    if tok not in _explicit_scope_blob
+                ]
+                if _unrequested or _mismatched_bust_re.search(qtxt):
+                    continue
             qid = re.sub(r"[^a-z0-9_]+", "_", str(cq.get("id") or f"anatomy_check_{idx_q + 1}").lower()).strip("_") or f"anatomy_check_{idx_q + 1}"
             vw = str(cq.get("view") or "three_quarter").strip().lower()
             if vw not in valid_views:
@@ -5905,13 +5980,13 @@ def _inspect_reference_image_with_vlm(
     endpoint = str(getattr(raw_prov, "endpoint", "") or (base_url.rstrip("/") + "/chat/completions" if base_url else ""))
     is_local_vlm = not providers.judge_vision.is_remote_endpoint(base_url)
     prompt = (
-        f"You are inspecting the reference image for 3D asset modeling of **{name}** (archetype: {archetype}). "
-        + (f"Brief: {brief.strip()[:180]}. " if brief.strip() else "")
-        + "Describe concretely what is ACTUALLY visible in this exact image in <= 90 words: "
-        "(1) overall silhouette, pose/view angle, and approximate width:length:height proportions; "
-        "(2) main structural sub-parts and how they attach cleanly; "
-        "(3) exact body/foliage/trim colors and contrasting surface materials (matte vs metallic/glossy). "
-        "Do NOT guess parts that are not visible."
+        f"You are inspecting the reference image for **{name}**. "
+        + (f"User brief: {brief.strip()[:180]}. " if brief.strip() else "")
+        + "Describe ONLY what is ACTUALLY visible in this exact image in <= 100 words: "
+        "(1) exact visible scope & crop (e.g. head/bust only, upper torso, standalone prop, architecture, or full figure — explicitly note if lower body, legs, torso, tail, or wings are NOT shown); "
+        "(2) silhouette, orientation, proportions, and main visible sculpted features; "
+        "(3) exact surface colors, finish (matte vs metallic/glossy/stone), and fine detail. "
+        "STRICT: NEVER assume or invent unshown body parts, torsos, limbs, legs, tails, wings, or extras."
     )
     try:
         key = raw_prov.api_key() if hasattr(raw_prov, "api_key") else "local"
@@ -5946,22 +6021,33 @@ def plan_asset_skeleton(
     brief: str = "",
     reference_visual_reading: str = "",
     formatter_models: list[Any] | None = None,
+    has_reference: bool = False,
 ) -> dict[str, Any] | None:
     """Stage-1 Thinking Pass: design a clean structural skeleton, axis table, anti-patterns,
     and subject-specific vision judge questions BEFORE authoring raw blueprint coordinates.
     """
+    _ref_scoped = bool(has_reference or reference_visual_reading.strip())
     user_lines = [
-        f"Design the Stage-1 structural skeleton plan and 3-4 detailed visual verification questions for: **{name}** (archetype: {archetype}).",
+        f"Design the Stage-1 plan and 3-4 detailed visual verification questions for: **{name}**"
+        + ("" if _ref_scoped else f" (archetype: {archetype})")
+        + ".",
     ]
     if brief.strip():
         user_lines.append(f"Design brief: {brief.strip()}")
     if reference_visual_reading.strip():
-        user_lines.append(f"Reference image VLM visual inspection (match this closely): {reference_visual_reading.strip()}")
-    if archetype in ("quadruped", "biped", "architecture") or _is_vehicle_subject(name, brief) or _is_botanical_tree_subject(name, brief):
+        user_lines.append(f"Reference image VLM visual inspection (match ONLY what is shown): {reference_visual_reading.strip()}")
+    if _ref_scoped:
+        user_lines += [
+            "",
+            "STRICT REFERENCE SCOPE: A reference image is provided. Plan and verify ONLY what is visibly present in the reference image "
+            "(plus anything explicitly requested in the brief). Do NOT invent, add, or ask judge questions about an unshown body, "
+            "torso, legs, arms, limbs, tail, wings, wheels, or extra accessories unless visibly present in the image or explicitly asked in the brief.",
+        ]
+    elif archetype in ("quadruped", "biped", "architecture") or _is_vehicle_subject(name, brief) or _is_botanical_tree_subject(name, brief):
         user_lines += ["", _archetype_guidance(name, archetype, brief)]
     user_lines += [
-        "Focus on an unmistakable, anatomically/structurally sound skeleton silhouette FIRST (not an egg/blob).",
-        *(["For bipedal subjects, ALWAYS include the full structural chain through `neck` and `head` (and defining headwear/hat/crown when specified) inside `structural_parts` — do not stop early after hands/limbs."] if archetype == "biped" else []),
+        "Focus on an unmistakable, structurally faithful silhouette matching the target subject (not a plain block or egg/blob).",
+        *(["For bipedal subjects, ALWAYS include the full structural chain through `neck` and `head` (and defining headwear/hat/crown when specified) inside `structural_parts` — do not stop early after hands/limbs."] if (archetype == "biped" and not _ref_scoped) else []),
         "Specify exact `extends_along` (`+X`, `-X`, `+Y`, `+Z`, `-Z`), verified `rot_deg`, appropriate primitives, support/contact relationships, and falsifiable yes/no `judge_questions` across `three_quarter`, `side_profile`, and `front` views. Each judge question MUST check exactly ONE independently observable property; do not combine multiple requirements in one yes/no question. Split proportions, clearance, visibility, attachment, orientation, and silhouette into separate checks where needed.",
         "Reply with ONLY the strict raw JSON plan.",
     ]
@@ -6546,13 +6632,34 @@ def build_design_spec(
     skeleton_plan: dict[str, Any] | None,
     *,
     brief: str = "",
+    has_reference: bool = False,
+    reference_visual_reading: str = "",
 ) -> dict[str, Any]:
     """Assemble the canonical per-recipe `design_spec.yml` document from Stage-1 understanding."""
     plan = skeleton_plan if isinstance(skeleton_plan, dict) else {}
+    _ref_active = bool(
+        has_reference
+        or reference_visual_reading.strip()
+        or str((plan.get("visual_understanding") or {}).get("reference_visual_reading") or "").strip()
+    )
     raw_saved_points = [dict(sp) for sp in (plan.get("saved_points") or plan.get("judge_questions") or []) if isinstance(sp, dict)]
     saved_points = _sanitize_saved_points(raw_saved_points, name=name, archetype=archetype, brief=brief) if raw_saved_points else []
+    if _ref_active and saved_points:
+        _body_parts_scope_re = re.compile(
+            r"\b(?:torso|pelvis|waist|hips?|thighs?|shins?|legs?|arms?|hands?|feet|paws?|hooves|tail|wings?|belly|turrets?)\b",
+            re.I,
+        )
+        _scope_src = f"{name} {_strip_injected_brief_annotations(brief)} {reference_visual_reading}".lower()
+        saved_points = [
+            sp for sp in saved_points
+            if not any(tok not in _scope_src for tok in _body_parts_scope_re.findall(str(sp.get("q") or "").lower()))
+        ]
     if not saved_points:
-        man_fb = synthesize_manifest(name, slug, archetype, ["idle"], None, brief=brief)
+        man_fb = synthesize_manifest(
+            name, slug, archetype, ["idle"], None,
+            brief=brief,
+            reference_image_file=("ref_front.png" if _ref_active else None),
+        )
         for idx, mq in enumerate((man_fb.get("judge_questions") or [])[:5]):
             qid = str(mq.get("id") or f"cp_{idx + 1}")
             qlow = str(mq.get("q") or "").lower()
@@ -6580,14 +6687,19 @@ def build_design_spec(
     for sp in saved_points:
         if sp.get("category") == "skeleton" and _mesh_only_re.search(str(sp.get("q") or "")):
             sp["category"] = "mesh"
-    if not any(sp.get("category") == "skeleton" for sp in saved_points):
-        subj_desc = f"{name} ({brief.strip()[:90]})" if brief.strip() else name
+    if not _ref_active and not any(sp.get("category") == "skeleton" for sp in saved_points):
+        _clean_subj_b = _clean_judge_question_text(_strip_injected_brief_annotations(brief))
+        subj_desc = f"{name} ({_clean_subj_b[:90]})" if _clean_subj_b else name
+        _is_bh = _is_bust_head_subject(name, brief)
         saved_points.insert(0, {
             "id": "skeleton_structure",
             "category": "skeleton",
             "view": "three_quarter",
             "q": (
-                f"Does this bare neutral 3D structural blockout show connected primary masses, head/top structure, "
+                f"Does this bare neutral 3D structural blockout show cohesive primary forms, silhouette, "
+                f"and grounded support matching {subj_desc} (ignoring surface textures)?"
+                if _is_bh
+                else f"Does this bare neutral 3D structural blockout show connected primary masses, head/top structure, "
                 f"limbs, and overall pose/support layout matching {subj_desc} (ignoring surface textures and outfit detail)?"
             ),
             "want": "yes",
@@ -8146,8 +8258,10 @@ def _run_five_stage_once(
     # STAGE 1: Visual Understanding & Saved Design Spec
     ref_visual_reading = ""
     has_real_provider_s1 = any(getattr(m, "provider", None) is not None for m in ordered_attempts)
+    _has_ref = bool(reference_image is not None and Path(reference_image).is_file())
+    _active_neural_full = bool(neural_full_mode and (out_dir / "assets" / "neural_full.glb").is_file())
     active_brief_s1 = brief
-    if reference_image is not None and Path(reference_image).is_file() and (has_real_provider_s1 or judge_provider is not None):
+    if _has_ref and (has_real_provider_s1 or judge_provider is not None):
         ref_visual_reading, judge_provider = _inspect_reference_image_with_vlm(
             name, archetype, Path(reference_image),
             brief=brief, providers_path=providers_path, judge_provider=judge_provider,
@@ -8162,30 +8276,48 @@ def _run_five_stage_once(
         if not (p.get("saved_points") or p.get("judge_questions")):
             return False
         sp = p.get("structural_parts") or []
-        if archetype == "biped" and len(sp) >= 6:
+        if archetype == "biped" and not _has_ref and len(sp) >= 6:
             if not any(_HEAD_NECK_RE.search(str(item.get("part") or "")) for item in sp if isinstance(item, dict)):
                 return False
         return True
 
     skeleton_plan: dict[str, Any] | None = None
     fallback_plan: dict[str, Any] | None = None
-    reasoning_remote = _rank_reasoning_models(remote_ms) if remote_ms else _rank_reasoning_models(ordered_attempts)
-    plan_candidates = reasoning_remote[:2] if reasoning_remote else ordered_attempts[:1]
-    for idx_pc, plan_model in enumerate(plan_candidates):
-        mname = getattr(plan_model, "model", None) or getattr(plan_model, "id", "model")
-        print(f"[scaffold:{slug}] stage-1 visual understanding & design spec via {mname}...")
-        cand_plan = plan_asset_skeleton(name, archetype, plan_model, brief=active_brief_s1, reference_visual_reading=ref_visual_reading, formatter_models=ordered_attempts)
-        if cand_plan is None:
-            continue
-        if _is_plan_complete(cand_plan) or idx_pc == len(plan_candidates) - 1:
-            skeleton_plan = cand_plan
-            break
-        print(f"[scaffold:{slug}] stage-1 plan via {mname} was truncated/incomplete; trying next candidate...")
-        if fallback_plan is None:
-            fallback_plan = cand_plan
-    if skeleton_plan is None:
-        skeleton_plan = fallback_plan
-    design_spec = build_design_spec(name, slug, archetype, skeleton_plan, brief=active_brief_s1)
+    if _active_neural_full and _has_ref:
+        # Image-to-3D neural GLB already reconstructs the exact subject from `reference_image`;
+        # skip Stage-1 procedural skeleton planning LLMs so we never invent unshown body parts.
+        if ref_visual_reading:
+            skeleton_plan = {"skeleton_summary": ref_visual_reading}
+        print(f"[scaffold:{slug}] stage-1 direct reference mode (skipping procedural skeleton planner for neural image-to-3D)")
+    else:
+        reasoning_remote = _rank_reasoning_models(remote_ms) if remote_ms else _rank_reasoning_models(ordered_attempts)
+        plan_candidates = reasoning_remote[:2] if reasoning_remote else ordered_attempts[:1]
+        for idx_pc, plan_model in enumerate(plan_candidates):
+            mname = getattr(plan_model, "model", None) or getattr(plan_model, "id", "model")
+            print(f"[scaffold:{slug}] stage-1 visual understanding & design spec via {mname}...")
+            cand_plan = plan_asset_skeleton(
+                name, archetype, plan_model,
+                brief=active_brief_s1,
+                reference_visual_reading=ref_visual_reading,
+                formatter_models=ordered_attempts,
+                has_reference=_has_ref,
+            )
+            if cand_plan is None:
+                continue
+            if _is_plan_complete(cand_plan) or idx_pc == len(plan_candidates) - 1:
+                skeleton_plan = cand_plan
+                break
+            print(f"[scaffold:{slug}] stage-1 plan via {mname} was truncated/incomplete; trying next candidate...")
+            if fallback_plan is None:
+                fallback_plan = cand_plan
+        if skeleton_plan is None:
+            skeleton_plan = fallback_plan
+    design_spec = build_design_spec(
+        name, slug, archetype, skeleton_plan,
+        brief=active_brief_s1,
+        has_reference=_has_ref,
+        reference_visual_reading=ref_visual_reading,
+    )
     if ref_visual_reading:
         design_spec.setdefault("visual_understanding", {})["reference_visual_reading"] = ref_visual_reading
     spec_path = save_design_spec(out_dir, design_spec)
@@ -8198,6 +8330,7 @@ def _run_five_stage_once(
         "file": str(spec_path),
         "landmarks": len(design_spec.get("skeleton_landmarks") or []),
         "saved_points": len(design_spec.get("saved_points") or []),
+        **({"mode": "reference_direct_bypassed_skeleton_llm"} if (_active_neural_full and _has_ref) else {}),
     }
 
     # Build active cloud-first pool so we never downgrade to slow local CPU VLM while cloud LLMs are alive!
@@ -8215,7 +8348,6 @@ def _run_five_stage_once(
     approved_skeleton: dict[str, Any] | None = None
     stage3_bp: dict[str, Any] | None = None
     stage3_critic_score = 100.0
-    _active_neural_full = bool(neural_full_mode and (out_dir / "assets" / "neural_full.glb").is_file())
     if _active_neural_full:
         companion_bp = _companion_neural_blueprint(name, slug, out_dir, brief=brief)
         eff_nf_budget = max(int(tri_budget or 16000), 16000)
@@ -9714,19 +9846,32 @@ def upgrade_resumed_manifest_questions(manifest_path: Path | str) -> bool:
         any(tok in str(q.get("q") or "") for tok in ("[Reference guidance", "[STRICT REFERENCE FIDELITY", "[Reference visual reading"))
         for q in qs if isinstance(q, dict)
     )
+    ref_rel = doc.get("reference_image") or ("ref_front.png" if (mp.parent / "ref_front.png").is_file() else None)
     is_bust = _is_bust_head_subject(slug, brief)
-    has_bust_mismatch = is_bust and any(
-        re.search(r"\b(?:rear/tail|limbs, wings|turrets|under-body leg/support clearance|fat belly)\b", str(q.get("q") or ""), re.I)
-        for q in qs if isinstance(q, dict)
+    _body_scope_re = re.compile(
+        r"\b(?:rear/tail|limbs, wings|turrets|under-body leg/support clearance|fat belly|standing cleanly on two legs|four distinct legs)\b",
+        re.I,
     )
-    if has_spec_dups or has_bracket_noise or has_bust_mismatch:
+    _unreq_body_re = re.compile(r"\b(?:torso|pelvis|waist|hips?|legs?|arms?|tail|wings?|belly)\b", re.I)
+    _scope_text = f"{slug} {_strip_injected_brief_annotations(brief)}".lower()
+    has_scope_mismatch = any(
+        isinstance(q, dict) and (
+            (is_bust and _body_scope_re.search(str(q.get("q") or "")))
+            or (bool(ref_rel) and (
+                _body_scope_re.search(str(q.get("q") or ""))
+                or any(tok not in _scope_text for tok in _unreq_body_re.findall(str(q.get("q") or "").lower()))
+            ))
+        )
+        for q in qs
+    )
+    if has_spec_dups or has_bracket_noise or has_scope_mismatch:
         arch = classify_archetype(slug, brief)
         custom = [
             q for q in qs
             if isinstance(q, dict)
             and not str(q.get("id") or "").endswith("_spec")
             and str(q.get("id") or "") not in (
-                "subject_identity", "side_profile_layout", "appendage_orientation",
+                "subject_identity", "reference_features", "side_profile_layout", "appendage_orientation",
                 "ground_and_clearance", "sculpted_silhouette", "coherent_body", "not_a_mechanical_part",
             )
         ]
@@ -9738,6 +9883,7 @@ def upgrade_resumed_manifest_questions(manifest_path: Path | str) -> bool:
             None,
             brief=brief,
             custom_questions=custom or None,
+            reference_image_file=ref_rel,
             tri_budget=doc.get("tri_budget"),
         )
         doc["judge_questions"] = fresh["judge_questions"]
