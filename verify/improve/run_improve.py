@@ -2364,7 +2364,6 @@ def main(argv: list[str]) -> int:
     providers_path = Path(args.providers) if args.providers else None
 
     if args.skill_state:
-        import os
         os.environ["AGENTRIG_SKILL_STATE"] = str(Path(args.skill_state).resolve())
     lessons_text = Path(args.lessons).read_text(encoding="utf-8") if args.lessons and Path(args.lessons).exists() else ""
 
