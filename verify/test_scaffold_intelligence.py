@@ -231,22 +231,15 @@ def test_diagnostics_never_run_for_empty_or_image_less_input() -> None:
     assert report["diagnostics"] == []
 
 
-def test_synthesize_pack_bd_uses_higher_res_and_optional_skin_collapse_override() -> None:
-    bd_biped, clips_b, sm_b = bs.synthesize_pack_bd("witch", "biped")
-    assert 'bind_skin(mesh="asset_body", res=48, mode="cor")' in bd_biped
-    assert "  | lint(swept_collision=false)\n" in bd_biped
-    assert "skin_collapse=false" not in bd_biped
-    assert clips_b == ["idle", "walk", "run"] and sm_b == "BipedSM"
-
-    bd_quad, clips_q, sm_q = bs.synthesize_pack_bd("wolf", "quadruped")
-    assert 'bind_skin(mesh="asset_body", res=48, mode="cor")' in bd_quad
-    assert clips_q == ["idle", "trot", "gallop"] and sm_q == "QuadrupedSM"
-
-    bd_relaxed, _, _ = bs.synthesize_pack_bd("witch", "biped", disable_skin_collapse=True)
-    assert "  | lint(swept_collision=false, skin_collapse=false)\n" in bd_relaxed
+def test_synthesize_manifest_direct_mesh_has_no_bonedry_script() -> None:
+    man_b = bs.synthesize_manifest("Witch", "witch", "biped", ["idle"], None)
+    assert man_b["pipeline_mode"] == "direct_mesh" and man_b["mesh_blueprint"] == "blueprint.yml"
+    assert "script" not in man_b, man_b
+    man_q = bs.synthesize_manifest("Wolf", "wolf", "quadruped", ["idle"], None)
+    assert man_q["pipeline_mode"] == "direct_mesh" and "script" not in man_q
 
 
-def test_verify_scaffold_dir_surfaces_verdict_problems_and_recovers_skin_collapse_only() -> None:
+def test_verify_scaffold_dir_surfaces_verdict_problems() -> None:
     with tempfile.TemporaryDirectory() as tmpdir:
         tmp = Path(tmpdir)
         bp = {
@@ -255,85 +248,35 @@ def test_verify_scaffold_dir_surfaces_verdict_problems_and_recovers_skin_collaps
             "materials": {"cloth": {"base_color": [0.2, 0.1, 0.3]}},
         }
         orig_kit = bs.find_kit_binary
-        orig_bd = bs.find_bonedry_binary
         orig_run = bs.subprocess.run
         try:
             bs.find_kit_binary = lambda *_a, **_kw: None
-            bs.find_bonedry_binary = lambda *_a, **_kw: tmp / "bonedry"
-
-            # Case A: SKIN_COLLAPSE recovered at res=64 without disabling lint.
-            r1 = tmp / "case_a"
+            r1 = tmp / "case_pass"
             bs.write_scaffold_files(r1, name="Witch", slug="witch", archetype="biped", blueprint=bp)
-            calls_a = {"n": 0}
-
-            def _run_a(cmd: list[str], **_kw: Any) -> subprocess.CompletedProcess[str]:
-                calls_a["n"] += 1
+            assert not (r1 / "witch_pack.bd").exists()
+            def _run_ok(cmd: list[str], **_kw: Any) -> subprocess.CompletedProcess[str]:
                 rep = Path(cmd[cmd.index("--report") + 1])
-                if calls_a["n"] == 1:
-                    rep.write_text(json.dumps({
-                        "status": "FAIL",
-                        "export": False,
-                        "problems": ["bonedry eval failed: [WARN SKIN_COLLAPSE] broom_bristles has 3.6% collapsed triangles"],
-                    }), encoding="utf-8")
-                    return subprocess.CompletedProcess(
-                        cmd, 1, stdout='{\n  "mesh_source": "witch_mesh.glb",\n  "export": false,\n  "status": "FAIL"\n}\n', stderr="",
-                    )
                 rep.write_text(json.dumps({"status": "PASS", "export": True}), encoding="utf-8")
                 return subprocess.CompletedProcess(cmd, 0, stdout='{"status":"PASS"}\n', stderr="")
-
-            bs.subprocess.run = _run_a
+            bs.subprocess.run = _run_ok
             ok_a, msg_a, det_a = bs.verify_scaffold_dir(r1, verify_gate=True, allow_major_warnings=True)
             assert ok_a and msg_a == "ok", (ok_a, msg_a, det_a)
-            assert det_a.get("bind_skin_res_bumped") == 64
-            assert "lint_skin_collapse_relaxed" not in det_a
-            bd_a = (r1 / "witch_pack.bd").read_text(encoding="utf-8")
-            assert 'res=64, mode="cor"' in bd_a and "skin_collapse=false" not in bd_a
 
-            # Case B: SKIN_COLLAPSE persists at res=64 -> falls back to skin_collapse=false.
-            r2 = tmp / "case_b"
+            r2 = tmp / "case_fail"
             bs.write_scaffold_files(r2, name="Witch", slug="witch", archetype="biped", blueprint=bp)
-            calls_b = {"n": 0}
-
-            def _run_b(cmd: list[str], **_kw: Any) -> subprocess.CompletedProcess[str]:
-                calls_b["n"] += 1
-                rep = Path(cmd[cmd.index("--report") + 1])
-                if calls_b["n"] <= 2:
-                    rep.write_text(json.dumps({
-                        "status": "FAIL",
-                        "problems": ["[WARN SKIN_COLLAPSE] persistent thin bristles collapse"],
-                    }), encoding="utf-8")
-                    return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="")
-                rep.write_text(json.dumps({"status": "PASS"}), encoding="utf-8")
-                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
-
-            bs.subprocess.run = _run_b
-            ok_b, _, det_b = bs.verify_scaffold_dir(r2, verify_gate=True, allow_major_warnings=True)
-            assert ok_b and det_b.get("bind_skin_res_bumped") == 64
-            assert det_b.get("lint_skin_collapse_relaxed") is True
-            assert "skin_collapse=false" in (r2 / "witch_pack.bd").read_text(encoding="utf-8")
-
-            # Case C: Non-SKIN_COLLAPSE errors fail loudly with verdict.json problems text intact.
-            r3 = tmp / "case_c"
-            bs.write_scaffold_files(r3, name="Witch", slug="witch", archetype="biped", blueprint=bp)
-
-            def _run_c(cmd: list[str], **_kw: Any) -> subprocess.CompletedProcess[str]:
+            def _run_fail(cmd: list[str], **_kw: Any) -> subprocess.CompletedProcess[str]:
                 rep = Path(cmd[cmd.index("--report") + 1])
                 rep.write_text(json.dumps({
                     "status": "FAIL",
-                    "problems": ["GLB validation failed: missing skin weights on witch.unity.glb"],
+                    "problems": ["GLB validation failed: missing mesh geometry"],
                 }), encoding="utf-8")
-                return subprocess.CompletedProcess(
-                    cmd, 1, stdout='{\n  "mesh_source": "witch_mesh.glb",\n  "export": false,\n  "status": "FAIL"\n}\n', stderr="",
-                )
-
-            bs.subprocess.run = _run_c
-            ok_c, msg_c, _ = bs.verify_scaffold_dir(r3, verify_gate=True, allow_major_warnings=True)
+                return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="")
+            bs.subprocess.run = _run_fail
+            ok_c, msg_c, _ = bs.verify_scaffold_dir(r2, verify_gate=True, allow_major_warnings=True)
             assert not ok_c
-            assert "GLB validation failed: missing skin weights on witch.unity.glb" in msg_c, msg_c
-            assert "skin_collapse=false" not in (r3 / "witch_pack.bd").read_text(encoding="utf-8")
+            assert "GLB validation failed: missing mesh geometry" in msg_c, msg_c
         finally:
             bs.find_kit_binary = orig_kit
-            bs.find_bonedry_binary = orig_bd
             bs.subprocess.run = orig_run
 
 
@@ -2230,7 +2173,7 @@ def test_direct_mesh_export_and_glb_validate_zero_bonedry():
         rep = json.loads(rep_p.read_text(encoding="utf-8"))
         assert rc == 0, f"expected rc=0, got {rc}: {rep}"
         assert rep.get("engine") == "direct_mesh", rep
-        assert (rep.get("direct_mesh") or {}).get("bonedry_skipped") is True, rep
+        assert (rep.get("direct_mesh") or {}).get("direct_mesh") is True, rep
         for ext in ("car.glb", "car.godot.glb", "car.unity.glb", "car.ue.glb", "car.godot.tscn", "car.ue.usda", "car.contact.png"):
             out_f = outdir / ext
             assert out_f.is_file() and out_f.stat().st_size > 0, f"missing {out_f}"
@@ -2949,12 +2892,10 @@ def test_neural_full_glb_preserved_and_five_stage_fast_path() -> None:
         assert int(man.get("tri_budget") or 0) >= 16000, man
 
         orig_kit = bs.find_kit_binary
-        orig_bd = bs.find_bonedry_binary
         orig_run = bs.subprocess.run
         seen_cmds: list[list[str]] = []
         try:
             bs.find_kit_binary = lambda _r=None: Path("/fake/agentrig-kit")
-            bs.find_bonedry_binary = lambda _r=None: None
 
             def _fake_run(cmd: list[str], **_kw: Any) -> subprocess.CompletedProcess[str]:
                 seen_cmds.append([str(c) for c in cmd])
@@ -2972,7 +2913,6 @@ def test_neural_full_glb_preserved_and_five_stage_fast_path() -> None:
             assert any(len(c) >= 2 and c[1] == "critic" for c in seen_cmds), seen_cmds
         finally:
             bs.find_kit_binary = orig_kit
-            bs.find_bonedry_binary = orig_bd
             bs.subprocess.run = orig_run
 
         # Part B: _run_five_stage_once(..., neural_full_mode=True) bypasses Stage 2-4 LLM loops and scores neural GLB directly in Stage 5
@@ -2989,7 +2929,6 @@ def test_neural_full_glb_preserved_and_five_stage_fast_path() -> None:
         orig_comp = bs.compare_final_against_spec
         orig_invoke = bs._invoke_blueprint_with_rescue
         orig_kit = bs.find_kit_binary
-        orig_bd = bs.find_bonedry_binary
         orig_vlm_read = bs._inspect_reference_image_with_vlm
         invoke_calls = {"n": 0}
         comp_calls = {"n": 0}
@@ -3007,7 +2946,6 @@ def test_neural_full_glb_preserved_and_five_stage_fast_path() -> None:
 
             bs._invoke_blueprint_with_rescue = _forbidden_invoke
             bs.find_kit_binary = lambda _r=None: None
-            bs.find_bonedry_binary = lambda _r=None: None
 
             def _fake_comp(out_d: Path, *_a: Any, **_kw: Any) -> tuple[dict[str, Any], Any]:
                 comp_calls["n"] += 1
@@ -3078,7 +3016,6 @@ def test_neural_full_glb_preserved_and_five_stage_fast_path() -> None:
             bs.compare_final_against_spec = orig_comp
             bs._invoke_blueprint_with_rescue = orig_invoke
             bs.find_kit_binary = orig_kit
-            bs.find_bonedry_binary = orig_bd
             bs._inspect_reference_image_with_vlm = orig_vlm_read
 
 
@@ -3147,12 +3084,16 @@ def test_prepare_neural_full_glb_grounds_and_bakes_pbr_texture() -> None:
         assert rep["status"] == "ok", rep
         assert abs(rep["bounds_yup"]["min"][1]) < 1e-3, rep
         assert rep["bounds_yup"]["max"][1] >= 0.65, rep
-        assert rep["images"] == 1, rep
+        assert rep["images"] == 2, rep
+        assert rep.get("normal_texture") is True, rep
         out_gltf, _out_bin, _ = hf.load_glb_raw(out_p)
         attrs = out_gltf["meshes"][0]["primitives"][0]["attributes"]
         assert "POSITION" in attrs and "NORMAL" in attrs and "TEXCOORD_0" in attrs and "TANGENT" in attrs, attrs
         assert "COLOR_0" not in attrs, attrs
-        assert len(out_gltf.get("images") or []) == 1, out_gltf.get("images")
+        assert len(out_gltf.get("images") or []) == 2, out_gltf.get("images")
+        mat0 = out_gltf["materials"][0]
+        assert mat0["pbrMetallicRoughness"]["roughnessFactor"] <= 0.6, mat0
+        assert mat0.get("normalTexture", {}).get("index") == 1, mat0
 
 
 def test_reference_sheet_renders_three_panel_strip_with_slate_matte() -> None:
@@ -3188,6 +3129,148 @@ def test_reference_sheet_renders_three_panel_strip_with_slate_matte() -> None:
         center_px = sheet.getpixel((210, 224))
         assert center_px[:3] == (200, 180, 160), center_px
 
+
+
+def test_triposr_orientation_split_hemisphere_uv_and_outward_winding() -> None:
+    """Verify source_backend='triposr' rotates Z-up/-X-front -> +Y-up/+X-front, splits front/back UVs, and flips inward winding."""
+    try:
+        import numpy as np
+    except Exception:
+        return
+    import hybrid_front as hf
+
+    # Raw TripoSR box: front face at x_raw = -0.3 (tall along z_raw in [-0.2..+0.6]), inverted winding
+    pos = np.array([
+        [-0.3, -0.2, -0.2],  # 0 front bottom-left
+        [-0.3,  0.2, -0.2],  # 1 front bottom-right
+        [-0.3,  0.2,  0.6],  # 2 front top-right
+        [-0.3, -0.2,  0.6],  # 3 front top-left
+        [ 0.3, -0.2, -0.2],  # 4 back bottom-left
+        [ 0.3,  0.2, -0.2],  # 5 back bottom-right
+        [ 0.3,  0.2,  0.6],  # 6 back top-right
+        [ 0.3, -0.2,  0.6],  # 7 back top-left
+    ], dtype=np.float32)
+    # Bright peach on front (-0.3), dark charcoal on back (+0.3)
+    col = np.array([[0.95, 0.78, 0.65]] * 4 + [[0.10, 0.10, 0.12]] * 4, dtype=np.float32)
+    # Inward-wound box faces (reversed winding so signed volume is negative)
+    idx = np.array([
+        0, 2, 1, 0, 3, 2,  # front (-X_raw)
+        4, 5, 6, 4, 6, 7,  # back (+X_raw)
+        0, 1, 5, 0, 5, 4,  # bottom (-Z_raw)
+        3, 7, 6, 3, 6, 2,  # top (+Z_raw)
+        0, 4, 7, 0, 7, 3,  # left (-Y_raw)
+        1, 2, 6, 1, 6, 5,  # right (+Y_raw)
+    ], dtype=np.uint32)
+
+    buf = bytearray()
+    bvs: list[dict] = []
+    accs: list[dict] = []
+
+    def _add(arr, atype, ctype, minmax=False):
+        while len(buf) % 4:
+            buf.extend(b"\x00")
+        raw = np.ascontiguousarray(arr).tobytes()
+        off = len(buf)
+        buf.extend(raw)
+        bv_i = len(bvs)
+        bvs.append({"buffer": 0, "byteOffset": off, "byteLength": len(raw)})
+        acc = {"bufferView": bv_i, "componentType": ctype, "count": int(arr.shape[0]), "type": atype}
+        if minmax:
+            acc["min"] = [float(x) for x in arr.min(axis=0)]
+            acc["max"] = [float(x) for x in arr.max(axis=0)]
+        accs.append(acc)
+        return len(accs) - 1
+
+    p_i = _add(pos, "VEC3", 5126, minmax=True)
+    c_i = _add(col, "VEC3", 5126)
+    idx_i = _add(idx, "SCALAR", 5125)
+    raw_gltf = {
+        "asset": {"version": "2.0"},
+        "scene": 0,
+        "scenes": [{"nodes": [0]}],
+        "nodes": [{"mesh": 0}],
+        "meshes": [{"primitives": [{"attributes": {"POSITION": p_i, "COLOR_0": c_i}, "indices": idx_i}]}],
+        "accessors": accs,
+        "bufferViews": bvs,
+        "buffers": [{"byteLength": len(buf)}],
+    }
+
+    with tempfile.TemporaryDirectory(prefix="triposr_fix_") as td:
+        tmp = Path(td)
+        raw_p = tmp / "raw_tri.glb"
+        out_p = tmp / "out_tri.glb"
+        hf.write_glb_raw(raw_p, raw_gltf, buf)
+        rep = hf.prepare_neural_full_glb(raw_p, out_p, source_backend="triposr")
+        assert rep["status"] == "ok", rep
+        out_gltf, out_bin, _ = hf.load_glb_raw(out_p)
+        prim = out_gltf["meshes"][0]["primitives"][0]
+        out_pos = hf._read_accessor(out_gltf, out_bin, prim["attributes"]["POSITION"])
+        out_uv = hf._read_accessor(out_gltf, out_bin, prim["attributes"]["TEXCOORD_0"])
+        out_idx = hf._read_accessor(out_gltf, out_bin, prim["indices"]).reshape((-1, 3))
+        # Upright height (+Y): was z_raw span 0.8 (vs y_raw span 0.4) -> Y span must be 2x Z span
+        span = out_pos.max(axis=0) - out_pos.min(axis=0)
+        assert span[1] > span[2] * 1.5, f"expected upright Y span > Z span, got {span}"
+        # Positive outward signed volume
+        v0, v1, v2 = out_pos[out_idx[:, 0]], out_pos[out_idx[:, 1]], out_pos[out_idx[:, 2]]
+        sv = float(np.sum(np.einsum("ij,ij->i", v0, np.cross(v1, v2))))
+        assert sv > 0.0, f"expected positive outward volume, got {sv}"
+        # Front (+X > 0) and Back (+X < 0) triangles sit in disjoint UV halves (never overlapping)
+        tri_cx = (out_pos[out_idx[:, 0], 0] + out_pos[out_idx[:, 1], 0] + out_pos[out_idx[:, 2], 0]) / 3.0
+        f_uvs = out_uv[out_idx[tri_cx >= 0.0].reshape(-1)]
+        b_uvs = out_uv[out_idx[tri_cx < 0.0].reshape(-1)]
+        assert float(f_uvs[:, 0].max()) <= 0.49, f"front UVs leaked past 0.48: {f_uvs[:, 0].max()}"
+        assert float(b_uvs[:, 0].min()) >= 0.51, f"back UVs leaked below 0.52: {b_uvs[:, 0].min()}"
+
+
+def test_triposr_fast_runner_cli_and_chunk_size() -> None:
+    """Verify scripts/runners/triposr_fast.py parses CLI flags and picks adaptive CPU chunk size."""
+    import importlib.util
+
+    runner_p = Path(__file__).resolve().parents[1] / "scripts" / "runners" / "triposr_fast.py"
+    assert runner_p.is_file(), runner_p
+    spec = importlib.util.spec_from_file_location("triposr_fast", str(runner_p))
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    assert mod.pick_chunk_size("cpu", ram_gib=16.0) == 16384
+    assert mod.pick_chunk_size("cpu", ram_gib=4.0) == 8192
+    assert mod.pick_chunk_size("cuda:0", ram_gib=32.0) == 8192
+    args = mod.build_parser().parse_args([
+        "--triposr-dir", "/tmp/tsr",
+        "--image", "/tmp/ref.png",
+        "--output-dir", "/tmp/out",
+        "--device", "cpu",
+        "--mc-resolution", "256",
+    ])
+    assert args.mc_resolution == 256
+    assert args.device == "cpu"
+
+
+def test_assembly_line_swaps_inverted_supercar_rx_ry() -> None:
+    """Verify _repair_station_ant_mistakes swaps rx/ry when a supercar loft with rot=[0,90,0] has rx > ry."""
+    import assembly_line as al
+
+    station = {"id": "main_body_and_hood", "target_z": [0.14, 0.78]}
+    bp = {
+        "asset": {"name": "lamborghini", "scale": 1.0},
+        "materials": {"paint": {"preset": "ceramic_gloss", "rgb": [0.75, 0.76, 0.78]}},
+        "parts": [{
+            "name": "hood_panel",
+            "primitive": "loft",
+            "at": [0.8, 0.0, 0.45],
+            "rot": [0.0, 90.0, 0.0],
+            "material": "paint",
+            "stations": [
+                {"z": -0.6, "rx": 0.75, "ry": 0.16},
+                {"z":  0.6, "rx": 0.72, "ry": 0.12},
+            ],
+        }],
+    }
+    al._repair_station_ant_mistakes(station, bp, name="Lamborghini", archetype="vehicle", brief="low-slung supercar", auto_fix_rx_ry=True)
+    st0 = bp["parts"][0]["stations"][0]
+    assert st0["rx"] <= 0.38 and st0["ry"] >= 0.70, f"expected rx/ry swap, got {bp['parts'][0]['stations']}"
+
+
 if __name__ == "__main__":
     tests = [
         test_stage2_prompt_is_archetype_aware_without_fixed_asset_quotas,
@@ -3195,8 +3278,8 @@ if __name__ == "__main__":
         test_diagnostics_never_run_for_empty_or_image_less_input,
         test_failed_review_passes_visual_diagnosis_into_repair_error,
         test_turnaround_renderer_cannot_reuse_stale_candidate_images,
-        test_synthesize_pack_bd_uses_higher_res_and_optional_skin_collapse_override,
-        test_verify_scaffold_dir_surfaces_verdict_problems_and_recovers_skin_collapse_only,
+        test_synthesize_manifest_direct_mesh_has_no_bonedry_script,
+        test_verify_scaffold_dir_surfaces_verdict_problems,
         test_final_gate_failure_cleans_unshippable_files_and_skips_promotion,
         test_pick_single_judge_image_prefers_single_angle_over_contact_sheet,
         test_choose_judge_uses_zero_retry_probes_and_remote_cooldown_cutover,
@@ -3232,6 +3315,9 @@ if __name__ == "__main__":
         test_neural_full_glb_preserved_and_five_stage_fast_path,
         test_prepare_neural_full_glb_grounds_and_bakes_pbr_texture,
         test_reference_sheet_renders_three_panel_strip_with_slate_matte,
+        test_triposr_orientation_split_hemisphere_uv_and_outward_winding,
+        test_assembly_line_swaps_inverted_supercar_rx_ry,
+        test_triposr_fast_runner_cli_and_chunk_size,
     ]
     for test in tests:
         test()

@@ -5,11 +5,11 @@ Given any natural-language asset name (e.g. ``Cat``, ``Dragon``, ``Medieval Cast
 ``Cyberpunk Samurai``) and an optional brief:
   1. Classifies the asset archetype (``biped``, ``quadruped``, ``architecture``, ``prop_creature``).
   2. Prompts the configured LLM using AgentRig's distilled ``SKILL.md`` + ``agentrig-kit``
-     compact YAML Blueprint schema (never asking an LLM to write raw BoneDry ``.bd`` syntax).
+     compact YAML Blueprint schema or neural 3D synthesis.
   3. Deterministically normalizes and sanitizes the YAML Blueprint (resolving material synonyms
      onto ``agentrig-kit``'s 20 procedural PBR presets, normalizing alias keys, clamping bounds,
      and deduplicating part names).
-  4. Synthesizes a 100% engine-valid ``<slug>_pack.bd`` wrapper (fitting skeleton bones to the
+  4. Verifies the generated ``direct_mesh`` asset cleanly via ``agentrig-kit`` and ``run_pipeline.py``.
      sculpted mesh's actual bounding box), ``manifest.yml`` with tailored vision-judge checks,
      and ``improve.yml`` ready for multi-round vision-critic hill-climbing.
   5. Verifies the scaffold with ``agentrig-kit sculpt`` + ``agentrig-kit critic`` (and full
@@ -2531,180 +2531,2333 @@ def _fmt3(x: float, y: float, z: float) -> str:
     return f"({x:.3f}, {y:.3f}, {z:.3f})"
 
 
-def synthesize_pack_bd(
-    slug: str,
-    archetype: str,
-    *,
-    blueprint: dict[str, Any] | None = None,
-    disable_skin_collapse: bool = False,
-) -> tuple[str, list[str], str | None]:
-    """Generate a 100% engine-valid BoneDry `.bd` wrapper around `build/<slug>_mesh.glb`.
 
-    Returns ``(bd_script_text, clips_list, state_machine_name_or_none)``.
-    Bone positions are automatically scaled to the sculpted blueprint's bounding box so
-    both tiny creatures (e.g. a 0.35m cat) and monumental structures (e.g. a 10m castle)
-    bind cleanly via ``skeleton() | bone(...) | bind_skin()``.
-    """
-    lo, hi = estimate_blueprint_bounds(blueprint or {})
-    cx = 0.5 * (lo[0] + hi[0])
-    cy = 0.5 * (lo[1] + hi[1])
-    z_min = max(0.0, lo[2])
-    span_x = max(0.20, hi[0] - lo[0])
-    span_y = max(0.16, hi[1] - lo[1])
-    span_z = max(0.25, hi[2] - z_min)
-    mesh_rel = f"build/{slug}_mesh.glb"
-    lint_line = (
-        "  | lint(swept_collision=false, skin_collapse=false)"
-        if disable_skin_collapse
-        else "  | lint(swept_collision=false)"
+def _is_vehicle_subject(name: str, brief: str = "") -> bool:
+    clean_name = str(name or "").replace("_", " ").strip()
+    if _VEHICLE_RE.search(clean_name):
+        return True
+    # Never override explicit character/creature/building subjects from stray brief words (e.g. "ground plane")
+    clean_brief = _strip_injected_brief_annotations(brief).replace("_", " ").strip()
+    if _ARCH_RE.search(clean_name) or _QUAD_RE.search(clean_name) or _BIPED_RE.search(clean_name):
+        return False
+    filtered_brief = _GEOM_PLANE_RE.sub(" ", clean_brief)
+    blob = f"{clean_name} {filtered_brief}".strip()
+    return bool(_VEHICLE_RE.search(blob))
+
+
+def slugify_asset(raw: str) -> str:
+    """Turn any user asset name (e.g. 'Medieval Castle', 'Cat', 'cat/v1') into a clean recipe slug."""
+    s = str(raw or "").strip()
+    if "/" in s:
+        head, _, tail = s.partition("/")
+        if re.fullmatch(r"v\d+", tail.strip(), flags=re.IGNORECASE):
+            s = head
+    s = re.sub(r"[^a-zA-Z0-9]+", "_", s.lower()).strip("_")
+    s = re.sub(r"_+", "_", s)
+    if not s:
+        return "asset"
+    if s[0].isdigit():
+        s = f"asset_{s}"
+    return s[:40]
+
+
+def classify_archetype(name: str, brief: str = "") -> str:
+    """Classify an asset request into one of: architecture, quadruped, biped, prop_creature."""
+    primary = f"{name}".strip()
+    clean_brief = _strip_injected_brief_annotations(brief)
+    combined = f"{name} {clean_brief}".strip()
+    # Check title first so e.g. 'Dragon Castle' -> architecture, 'Cat' -> quadruped,
+    # 'Knight on Horse' -> biped unless clearly quadruped.
+    if _ARCH_RE.search(primary):
+        return "architecture"
+    if _QUAD_RE.search(primary):
+        return "quadruped"
+    if _BIPED_RE.search(primary):
+        return "biped"
+    # Fall back to full clean brief text.
+    if _ARCH_RE.search(combined):
+        return "architecture"
+    if _QUAD_RE.search(combined):
+        return "quadruped"
+    if _BIPED_RE.search(combined):
+        return "biped"
+    return "prop_creature"
+
+
+def resolve_preset_name(raw: str, *, archetype: str = "prop_creature") -> str:
+    """Map any preset name or LLM synonym onto one of agentrig-kit's 20 canonical PBR presets."""
+    key = re.sub(r"[-\s]+", "_", str(raw or "").strip().lower())
+    if key in _PRESET_SET:
+        return key
+    rules: tuple[tuple[tuple[str, ...], str], ...] = (
+        (("emissive", "glow", "neon", "plasma", "magic", "laser", "energy", "lantern", "fire", "flame", "headlight", "taillight", "led"), "emissive_accent"),
+        (("ceramic", "porcelain", "glass", "windshield", "clearcoat", "lacquer", "enamel", "gloss", "paint", "body_paint", "eye", "gem", "crystal", "window"), "ceramic_gloss"),
+        (("fur", "pelt", "mane", "whisker", "fleece", "wool", "feather", "plume", "hair", "coat", "tabby", "calico", "tuxedo", "fluff"), "fur_coat"),
+        (("scale", "chitin", "dragon", "reptile", "carapace", "shell", "lizard", "serpent", "wyvern"), "scales_chitin"),
+        (("leaf", "leaves", "foliage", "moss", "grass", "vine", "bush", "canopy", "fern", "ivy", "plant", "hedge"), "foliage_leaf"),
+        (("bone", "horn", "ivory", "claw", "hoof", "tooth", "teeth", "fang", "antler", "tusk", "beak", "skull"), "bone_horn"),
+        (("brick", "terracotta", "cobble", "masonry"), "brick_masonry"),
+        (("slate", "shingle", "roof", "thatch", "tile"), "roof_slate"),
+        (("stone", "rock", "granite", "marble", "limestone", "concrete", "plaster", "castle", "wall", "flagstone", "pillar"), "carved_stone"),
+        (("bark", "trunk", "bough", "twig", "branch", "root"), "tree_bark"),
+        (("wood", "oak", "timber", "pine", "plank", "log", "mahogany", "walnut", "bamboo"), "polished_wood"),
+        (("chain", "mail", "mesh_metal"), "chainmail"),
+        (("gold", "brass", "bronze", "copper", "gilded", "crown", "amber", "bell"), "gilded_gold"),
+        (("black", "dark_iron", "gunmetal", "obsidian", "charcoal", "wrought", "cast_iron", "iron_bar"), "blackened_steel"),
+        (("titanium", "aluminum", "brushed", "chrome", "silver", "alloy", "mech", "hull"), "brushed_titanium"),
+        (("steel", "iron", "metal", "armor", "plate", "blade", "sword", "steel"), "forged_steel"),
+        (("leather", "hide", "suede", "saddle", "strap", "belt", "boot", "harness", "bridle", "collar"), "stitched_leather"),
+        (("rubber", "tire", "tread", "grip", "vinyl", "matte_dark", "paw_pad", "nose", "pad"), "matte_rubber"),
+        (("tabard", "parchment", "cream", "canvas", "linen", "sail", "white_fur"), "cream_tabard"),
+        (("straw", "bristle", "broom", "reed", "hay"), "cream_tabard"),
+        (("cloth", "fabric", "silk", "velvet", "cape", "cloak", "banner", "robe", "tunic", "ribbon", "flag", "hat", "brim", "skirt", "felt", "dress", "sleeve", "headwear"), "woven_cloth"),
+        (("skin", "flesh", "face", "hand", "pink_ear", "inner_ear"), "skin_warm"),
+    )
+    boundary_tokens = ("face", "hand", "pad", "bell", "eye", "gem", "flag", "hat", "brim", "coat", "hull", "mail", "log")
+    for tokens, target in rules:
+        for tok in tokens:
+            if tok in boundary_tokens:
+                if re.search(rf"(?:^|_){re.escape(tok)}s?(?:_|$)", key):
+                    return target
+            elif tok in key:
+                return target
+    return _ARCHETYPE_DEFAULT_PRESET.get(archetype, "carved_stone")
+
+
+def _as_float(val: Any, default: float) -> float:
+    try:
+        f = float(val)
+        return f if math.isfinite(f) else default
+    except (TypeError, ValueError):
+        return default
+
+
+def _as_vec3(val: Any, default: tuple[float, float, float]) -> list[float]:
+    if isinstance(val, (list, tuple)) and len(val) >= 3:
+        return [round(_as_float(val[i], default[i]), 5) for i in range(3)]
+    return [float(default[0]), float(default[1]), float(default[2])]
+
+
+def _as_rgb(val: Any) -> list[float] | None:
+    if not isinstance(val, (list, tuple)) or len(val) < 3:
+        return None
+    out = [max(0.0, min(1.0, _as_float(val[i], 0.5))) for i in range(3)]
+    # Auto-convert 0..255 RGB triples if an LLM emitted byte colors
+    if any(_as_float(val[i], 0.0) > 1.5 for i in range(3)):
+        out = [max(0.0, min(1.0, _as_float(val[i], 128.0) / 255.0)) for i in range(3)]
+    return [round(c, 4) for c in out]
+
+
+def _clean_part_name(raw: str, idx: int) -> str:
+    s = re.sub(r"[^a-zA-Z0-9_]+", "_", str(raw or "").strip()).strip("_")
+    return s or f"part_{idx + 1}"
+
+
+#: Primitive aliases the normaliser rewrites. The geometry estimator has to resolve them
+#: too: a blueprint that has not been normalised yet (a rescued LLM reply, a test fixture)
+#: would otherwise be measured with the wrong primitive.
+_PRIMITIVE_ALIASES = {
+    "box": "beveled_box",
+    "cube": "beveled_box",
+    "bevel_box": "beveled_box",
+    "beveledbox": "beveled_box",
+    "cylinder": "capsule",
+    "cyl": "capsule",
+    "tube": "capsule",
+    "ellipsoid": "sphere",
+    "ball": "sphere",
+    "orb": "sphere",
+    "prism": "cone",
+    "pyramid": "cone",
+    "ring": "torus",
+    "disc": "cone",
+    "disk": "cone",
+    "poly": "extrude_poly",
+    "extrude": "extrude_poly",
+    "polygon": "extrude_poly",
+    "branch": "botanical_branch",
+    "tree_branch": "botanical_branch",
+    "trunk_branch": "botanical_branch",
+    "foliage_cluster": "leaf_spray",
+    "leaf_cluster": "leaf_spray",
+    "canopy_spray": "leaf_spray",
+    "foliage_spray": "leaf_spray",
+}
+
+
+def normalize_blueprint_dict(
+    doc: dict[str, Any],
+    *,
+    name: str,
+    archetype: str = "prop_creature",
+    ground_to_floor: bool = True,
+) -> dict[str, Any]:
+    """Deterministically normalize an LLM-authored Blueprint YAML dict so agentrig-kit accepts it cleanly."""
+    if isinstance(doc, dict):
+        doc, _compiled_joints = rig_styles.compile_joint_blueprint(doc)
+    slug = slugify_asset(name)
+    asset_in = doc.get("asset") if isinstance(doc.get("asset"), dict) else {}
+    cat_map = {
+        "biped": "biped",
+        "quadruped": "quadruped",
+        "architecture": "architecture",
+        "prop_creature": "creature",
+    }
+    raw_cat = str(asset_in.get("category") or cat_map.get(archetype, "prop")).strip().lower()
+    asset_out = {
+        "name": slugify_asset(str(asset_in.get("name") or slug)),
+        "category": raw_cat or cat_map.get(archetype, "prop"),
+        "ground_z": round(_as_float(asset_in.get("ground_z"), 0.0), 4),
+        "scale": round(max(0.05, _as_float(asset_in.get("scale"), 1.0)), 4),
+    }
+
+    # --- Materials ---
+    raw_mats = doc.get("materials") if isinstance(doc.get("materials"), dict) else {}
+    mats_out: dict[str, dict[str, Any]] = {}
+    for mkey, mval in raw_mats.items():
+        clean_k = re.sub(r"[^a-zA-Z0-9_]+", "_", str(mkey).strip()).strip("_") or "default"
+        if isinstance(mval, str):
+            spec_in: dict[str, Any] = {"preset": mval}
+        elif isinstance(mval, dict):
+            spec_in = mval
+        else:
+            spec_in = {}
+        preset_hint = str(spec_in.get("preset") or clean_k)
+        spec_out: dict[str, Any] = {
+            "preset": resolve_preset_name(preset_hint, archetype=archetype),
+        }
+        tint = _as_rgb(spec_in.get("tint") or spec_in.get("color") or spec_in.get("albedo"))
+        if tint is not None:
+            if spec_out["preset"] in ("matte_rubber", "dark_leather") and max(tint) < 0.13:
+                tint = [0.16, 0.165, 0.185]
+            elif (
+                spec_out["preset"] in ("woven_cloth", "stitched_leather", "fur_coat", "fur_warm", "fur_coarse", "polished_wood", "carved_stone")
+                and not any(tok in clean_k for tok in ("pupil", "iris", "shadow_hole", "void"))
+                and max(tint) < 0.22
+            ):
+                mval = max(tint)
+                if mval > 0.01:
+                    scale_t = 0.24 / mval
+                    tint = [round(min(1.0, max(0.08, c * scale_t)), 4) for c in tint]
+                else:
+                    tint = [0.22, 0.22, 0.25]
+            elif _is_vehicle_subject(name, "") and spec_out["preset"] == "ceramic_gloss" and any(
+                k in clean_k for k in ("glass", "window", "windshield", "visor", "ceramic")
+            ) and max(tint) < 0.30:
+                tint = [max(tint[0], 0.24), max(tint[1], 0.40), max(tint[2], 0.56)]
+            spec_out["tint"] = tint
+        if _is_vehicle_subject(name, "") and re.search(r"(?:body|paint|lacquer|clearcoat|hood|fender|roof|door|panel|spoiler|shell|chassis_paint|car)", clean_k, re.I) and not re.search(r"(?:glass|window|windshield|rubber|tire|brake|caliper|alloy|rim|chrome|steel|carbon)", clean_k, re.I):
+            spec_out["preset"] = "ceramic_gloss"
+            if spec_in.get("roughness") is None:
+                spec_out["roughness"] = 0.14
+            if spec_in.get("wear") is None:
+                spec_out["wear"] = 0.02
+        if spec_in.get("roughness") is not None:
+            rval = max(0.04, min(1.0, _as_float(spec_in["roughness"], 0.65)))
+            if _is_vehicle_subject(name, "") and spec_out["preset"] == "ceramic_gloss" and any(k in clean_k for k in ("glass", "window", "windshield")) and rval < 0.06:
+                rval = 0.06
+            spec_out["roughness"] = round(rval, 3)
+        if spec_in.get("metallic") is not None:
+            spec_out["metallic"] = round(max(0.0, min(1.0, _as_float(spec_in["metallic"], 0.0))), 3)
+        if spec_in.get("wear") is not None:
+            spec_out["wear"] = round(max(0.0, min(1.0, _as_float(spec_in["wear"], 0.18))), 3)
+        if spec_in.get("tiling") is not None:
+            spec_out["tiling"] = round(max(0.25, min(12.0, _as_float(spec_in["tiling"], 1.0))), 3)
+        emissive = _as_rgb(spec_in.get("emissive"))
+        if emissive is not None:
+            spec_out["emissive"] = emissive
+        mats_out[clean_k] = spec_out
+
+    if not mats_out:
+        if _is_botanical_tree_subject(name, ""):
+            mats_out["trunk_bark"] = {"preset": "tree_bark", "tint": [0.34, 0.24, 0.16], "roughness": 0.91, "wear": 0.25}
+            mats_out["canopy_leaves"] = {"preset": "foliage_leaf", "tint": [0.22, 0.48, 0.19], "roughness": 0.72, "wear": 0.16}
+        else:
+            mats_out["primary"] = {"preset": _ARCHETYPE_DEFAULT_PRESET.get(archetype, "carved_stone")}
+    default_mat = next(iter(mats_out))
+
+    # --- Parts ---
+    raw_parts = doc.get("parts") if isinstance(doc.get("parts"), list) else []
+    parts_out: list[dict[str, Any]] = []
+    used_names: set[str] = set()
+
+    prim_aliases = _PRIMITIVE_ALIASES
+
+    # Pre-scan for double-mirrored left/right sibling pairs (`_L/_R`, `_FL/_FR`, `_RL/_RR`, `_BL/_BR`, `_left/_right`):
+    # when the `+Y` left part already sets `mirror_y: true`, drop any redundant right sibling so geometry never overlaps.
+    _lr_pairs = (("_fl", "_fr"), ("_rl", "_rr"), ("_bl", "_br"), ("_left", "_right"), ("_l", "_r"))
+
+    def _pair_right(n_lo: str) -> str | None:
+        for lsfx, rsfx in _lr_pairs:
+            if n_lo.endswith(lsfx) and len(n_lo) > len(lsfx):
+                return n_lo[: -len(lsfx)] + rsfx
+        if "_left_" in n_lo:
+            return n_lo.replace("_left_", "_right_", 1)
+        if n_lo.startswith("left_"):
+            return "right_" + n_lo[5:]
+        return None
+
+    def _pair_left(n_lo: str) -> str | None:
+        for lsfx, rsfx in _lr_pairs:
+            if n_lo.endswith(rsfx) and len(n_lo) > len(rsfx):
+                return n_lo[: -len(rsfx)] + lsfx
+        if "_right_" in n_lo:
+            return n_lo.replace("_right_", "_left_", 1)
+        if n_lo.startswith("right_"):
+            return "left_" + n_lo[6:]
+        return None
+
+    mirrored_right_drops: set[str] = set()
+    all_raw_names: set[str] = set()
+    for raw_p in raw_parts:
+        if not isinstance(raw_p, dict):
+            continue
+        nm = _clean_part_name(str(raw_p.get("name") or ""), 0)
+        nlo = nm.lower()
+        all_raw_names.add(nlo)
+        mir = bool(raw_p.get("mirror_y") if "mirror_y" in raw_p else raw_p.get("mirror", False))
+        if mir:
+            rcand = _pair_right(nlo)
+            if rcand:
+                mirrored_right_drops.add(rcand)
+            elif not re.search(r"_(?:l|r|left|right|fl|fr|rl|rr|bl|br)$", nlo):
+                for dup_sfx in ("_l", "_r", "_left", "_right"):
+                    mirrored_right_drops.add(nlo + dup_sfx)
+
+    for idx, raw_p in enumerate(raw_parts):
+        if not isinstance(raw_p, dict):
+            continue
+        p = dict(raw_p)
+        base_name = _clean_part_name(str(p.get("name") or f"part_{idx + 1}"), idx)
+        mirror_y = bool(p.get("mirror_y") if "mirror_y" in p else p.get("mirror", False))
+        blo_nm = base_name.lower()
+        if blo_nm in mirrored_right_drops:
+            continue
+        lcand = _pair_left(blo_nm)
+        if mirror_y and lcand and lcand in all_raw_names:
+            mirror_y = False
+        at_pre = _as_vec3(p.get("at", p.get("pos", p.get("position"))), (0.0, 0.0, 0.0))
+        if mirror_y:
+            if abs(at_pre[1]) < 0.004 and not re.search(r"(?:^(?:left|right)_|_(?:l|r|left|right|fl|fr|rl|rr|bl|br)(?:$|_))", base_name, re.I):
+                mirror_y = False
+            elif at_pre[1] < -0.004:
+                at_pre[1] = abs(at_pre[1])
+                p["at"] = at_pre
+
+        # Avoid duplicate mesh names (accounting for mirror_y `_L` / `_R` expansion)
+        cand = base_name
+        suffix = 2
+        while True:
+            expanded = {f"{cand}_L", f"{cand}_R"} if mirror_y else {cand}
+            if not (expanded & used_names):
+                used_names |= expanded
+                break
+            cand = f"{base_name}_{suffix}"
+            suffix += 1
+
+        mat_ref = re.sub(r"[^a-zA-Z0-9_]+", "_", str(p.get("material") or default_mat).strip()).strip("_")
+        if mat_ref not in mats_out:
+            # Create a matching material automatically instead of failing
+            if mat_ref:
+                mats_out[mat_ref] = {"preset": resolve_preset_name(mat_ref, archetype=archetype)}
+            else:
+                mat_ref = default_mat
+
+        tier = str(p.get("tier") or "primary").strip().lower()
+        if tier not in ("primary", "secondary", "tertiary"):
+            tier = "primary"
+
+        at = _as_vec3(p.get("at") if "at" in p else (p.get("pos") if "pos" in p else p.get("position")), (0.0, 0.0, 0.0))
+        rot = _as_vec3(p.get("rot") if "rot" in p else p.get("rotation"), (0.0, 0.0, 0.0))
+        scale = [max(0.01, abs(v)) for v in _as_vec3(p.get("scale"), (1.0, 1.0, 1.0))]
+
+        subdiv = int(max(0, min(2, round(_as_float(p.get("subdiv_levels", p.get("subdiv", 0)), 0)))))
+        smooth = int(max(0, min(6, round(_as_float(p.get("smooth_passes", p.get("smooth", 0)), 0)))))
+
+        raw_prim = str(p.get("primitive") or p.get("type") or p.get("kind") or "beveled_box").strip().lower()
+        raw_prim = re.sub(r"[-\s]+", "_", raw_prim)
+        prim = prim_aliases.get(raw_prim, raw_prim)
+
+        part_out: dict[str, Any] = {
+            "name": cand,
+            "tier": tier,
+            "material": mat_ref,
+            "at": at,
+            "rot": rot,
+            "scale": [round(s, 4) for s in scale],
+            "mirror_y": mirror_y,
+        }
+        if p.get("crease_deg") is not None:
+            part_out["crease_deg"] = round(max(10.0, min(175.0, _as_float(p["crease_deg"], 45.0))), 1)
+        if subdiv > 0:
+            part_out["subdiv_levels"] = subdiv
+        if smooth > 0:
+            part_out["smooth_passes"] = smooth
+        if p.get("attach_to"):
+            part_out["attach_to"] = str(p["attach_to"]).strip()
+
+        # Primitive-specific validation & recovery
+        if prim == "loft":
+            raw_st = p.get("stations") if isinstance(p.get("stations"), list) else []
+            stations: list[dict[str, float]] = []
+            for st in raw_st:
+                if isinstance(st, (list, tuple)) and len(st) >= 2:
+                    z_v = _as_float(st[0], 0.0)
+                    rx_v = abs(_as_float(st[1], 0.0))
+                    ry_v = abs(_as_float(st[2], rx_v)) if len(st) >= 3 else rx_v
+                    ox_v = _as_float(st[3], 0.0) if len(st) >= 4 else 0.0
+                    oy_v = _as_float(st[4], 0.0) if len(st) >= 5 else 0.0
+                    sq_v = _as_float(st[5], 2.0) if len(st) >= 6 else 2.0
+                elif isinstance(st, dict):
+                    z_v = _as_float(st.get("z", st.get("h", st.get("height", st.get("pos_z", st.get("offset_z"))))), 0.0)
+                    vec_r = None
+                    vec_half = False
+                    for vk in ("radii", "r", "radius"):
+                        if isinstance(st.get(vk), (list, tuple)) and len(st.get(vk)) >= 2:
+                            vec_r = st.get(vk)
+                            break
+                    if vec_r is None:
+                        for vk in ("size", "dimensions", "dims"):
+                            if isinstance(st.get(vk), (list, tuple)) and len(st.get(vk)) >= 2:
+                                vec_r = st.get(vk)
+                                vec_half = True
+                                break
+                    if vec_r is not None:
+                        rx_v = abs(_as_float(vec_r[0], 0.0)) * (0.5 if vec_half else 1.0)
+                        ry_v = abs(_as_float(vec_r[1], rx_v)) * (0.5 if vec_half else 1.0)
+                    else:
+                        rx_v = abs(_as_float(
+                            st.get("rx", st.get("r_x", st.get("radius_x", st.get("rad_x", st.get("x_radius", st.get("x_r", st.get("sx", st.get("r", st.get("radius", st.get("rad")))))))))),
+                            0.0,
+                        ))
+                        if rx_v <= 0.006:
+                            w_v = abs(_as_float(st.get("width", st.get("w", st.get("dx", st.get("diameter", st.get("diam_x"))))), 0.0))
+                            if w_v > 0.012:
+                                rx_v = 0.5 * w_v
+                        ry_v = abs(_as_float(
+                            st.get("ry", st.get("r_y", st.get("radius_y", st.get("rad_y", st.get("y_radius", st.get("y_r", st.get("sy", st.get("rz", st.get("r", st.get("radius", st.get("rad"))))))))))),
+                            0.0,
+                        ))
+                        if ry_v <= 0.006:
+                            d_v = abs(_as_float(st.get("depth", st.get("d", st.get("dy", st.get("diameter_y", st.get("diameter"))))), 0.0))
+                            if d_v > 0.012:
+                                ry_v = 0.5 * d_v
+                    ox_v = _as_float(st.get("ox", st.get("offset_x")), 0.0)
+                    oy_v = _as_float(st.get("oy", st.get("offset_y")), 0.0)
+                    sq_v = _as_float(st.get("squareness", st.get("sq")), 2.0)
+                else:
+                    continue
+                if rx_v <= 0.006 and ry_v <= 0.006:
+                    rx_v = ry_v = 0.06
+                elif rx_v <= 0.006:
+                    rx_v = ry_v
+                elif ry_v <= 0.006:
+                    ry_v = rx_v
+                stations.append({
+                    "z": round(z_v, 5),
+                    "rx": round(max(0.008, rx_v), 5),
+                    "ry": round(max(0.008, ry_v), 5),
+                    "ox": round(ox_v, 5),
+                    "oy": round(oy_v, 5),
+                    "squareness": round(max(1.2, min(8.0, sq_v)), 3),
+                })
+            if len(stations) >= 2:
+                stations.sort(key=lambda s: s["z"])
+                for si in range(1, len(stations)):
+                    if stations[si]["z"] <= stations[si - 1]["z"] + 0.0025:
+                        stations[si]["z"] = round(stations[si - 1]["z"] + 0.004, 5)
+                part_out["primitive"] = "loft"
+                part_out["stations"] = stations
+                part_out["segments"] = int(max(8, min(48, round(_as_float(p.get("segments"), 20)))))
+                if "cap_bottom" in p:
+                    part_out["cap_bottom"] = bool(p["cap_bottom"])
+                if "cap_top" in p:
+                    part_out["cap_top"] = bool(p["cap_top"])
+                if p.get("flute_count"):
+                    part_out["flute_count"] = int(max(0, min(32, round(_as_float(p["flute_count"], 0)))))
+                    part_out["flute_amp"] = round(max(0.0, min(0.35, _as_float(p.get("flute_amp"), 0.02))), 4)
+            else:
+                prim = "capsule"
+
+        if prim == "lathe":
+            raw_prof = p.get("profile") if isinstance(p.get("profile"), list) else []
+            prof: list[list[float]] = []
+            for pt in raw_prof:
+                if isinstance(pt, (list, tuple)) and len(pt) >= 2:
+                    r_raw = _as_float(pt[0], 0.05)
+                    z_raw = _as_float(pt[1], 0.0)
+                elif isinstance(pt, dict):
+                    r_raw = _as_float(pt.get("r", pt.get("radius", pt.get("rx", pt.get("r_x", pt.get("x"))))), -1.0)
+                    z_raw = _as_float(pt.get("z", pt.get("y", pt.get("h", pt.get("height")))), 0.0)
+                    if r_raw < 0.0:
+                        continue
+                else:
+                    continue
+                r_pt = round(max(0.004, abs(r_raw)), 5)
+                z_pt = round(z_raw, 5)
+                if prof and abs(r_pt - prof[-1][0]) < 1e-4 and abs(z_pt - prof[-1][1]) < 1e-4:
+                    continue
+                prof.append([r_pt, z_pt])
+            if len(prof) < 2:
+                r_out = abs(_as_float(p.get("r_outer", p.get("r_bottom", p.get("r", p.get("radius")))), 0.0))
+                if r_out <= 0.005 and _as_float(p.get("diameter"), 0.0) > 0.01:
+                    r_out = 0.5 * abs(_as_float(p.get("diameter"), 0.0))
+                if r_out > 0.008:
+                    r_in = max(0.004, min(r_out * 0.65, abs(_as_float(p.get("r_inner", p.get("r_top", r_out * 0.35)), r_out * 0.35))))
+                    h_lathe = max(0.012, abs(_as_float(p.get("h", p.get("height", p.get("len", p.get("thickness", 0.03)))), 0.03)))
+                    prof = [[round(r_in, 5), 0.0], [round(r_out, 5), round(h_lathe * 0.45, 5)], [round(r_in, 5), round(h_lathe, 5)]]
+            if len(prof) >= 2:
+                z_lo = min(pt[1] for pt in prof)
+                if abs(z_lo) > 0.25 and abs(_as_float(p.get("at", [0, 0, 0])[2] if isinstance(p.get("at"), list) and len(p.get("at")) >= 3 else 0.0, 0.0)) < 0.25:
+                    for pt in prof:
+                        pt[1] = round(pt[1] - z_lo, 5)
+                    at_cur = part_out.get("at")
+                    if isinstance(at_cur, list) and len(at_cur) >= 3:
+                        at_cur[2] = round(_as_float(at_cur[2], 0.0) + z_lo, 5)
+            if len(prof) >= 2 and any(pt[0] > 0.005 for pt in prof):
+                part_out["primitive"] = "lathe"
+                part_out["profile"] = prof
+                part_out["segments"] = int(max(8, min(48, round(_as_float(p.get("segments"), 20)))))
+                if p.get("flute_count"):
+                    part_out["flute_count"] = int(max(0, min(32, round(_as_float(p["flute_count"], 0)))))
+                    part_out["flute_amp"] = round(max(0.0, min(0.35, _as_float(p.get("flute_amp"), 0.02))), 4)
+            else:
+                if re.search(r"(?:brim|hat_base|skirt|wheel|tire|shield|disc|disk|plate|plinth)", cand, re.I):
+                    prim = "cone"
+                else:
+                    prim = "capsule"
+
+        if prim == "extrude_poly":
+            raw_pts = p.get("points") if isinstance(p.get("points"), list) else []
+            pts: list[list[float]] = []
+            for pt in raw_pts:
+                if isinstance(pt, (list, tuple)) and len(pt) >= 2:
+                    px, py = round(_as_float(pt[0], 0.0), 5), round(_as_float(pt[1], 0.0), 5)
+                    # Deduplicate consecutive identical/near-identical vertices (prevents zero-area side quads)
+                    if not pts or math.hypot(px - pts[-1][0], py - pts[-1][1]) >= 0.002:
+                        pts.append([px, py])
+            # Strip duplicate closing vertex matching first vertex
+            while len(pts) >= 2 and math.hypot(pts[-1][0] - pts[0][0], pts[-1][1] - pts[0][1]) < 0.002:
+                pts.pop()
+            # Drop strictly collinear intermediate vertices so ear-clipping triangulation has zero degenerate tris
+            if len(pts) >= 4:
+                clean_pts: list[list[float]] = []
+                n_p = len(pts)
+                for idx_p in range(n_p):
+                    a = pts[(idx_p - 1) % n_p]
+                    b = pts[idx_p]
+                    c = pts[(idx_p + 1) % n_p]
+                    cross2 = abs((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]))
+                    if cross2 >= 1e-6:
+                        clean_pts.append(b)
+                if len(clean_pts) >= 3:
+                    pts = clean_pts
+            if len(pts) >= 3:
+                depth = max(0.006, abs(_as_float(p.get("depth", p.get("h", 0.04)), 0.04)))
+                bevel = max(0.0, min(depth * 0.4, _as_float(p.get("bevel"), 0.006)))
+                part_out["primitive"] = "extrude_poly"
+                part_out["points"] = pts
+                part_out["depth"] = round(depth, 5)
+                part_out["bevel"] = round(bevel, 5)
+            else:
+                prim = "beveled_box"
+
+        if prim == "capsule":
+            sz_cap = p.get("size") if isinstance(p.get("size"), (list, tuple)) and len(p.get("size")) >= 3 else None
+            r_raw = p.get("r", p.get("radius", p.get("rad", p.get("rx", p.get("r_x")))))
+            if r_raw is None and p.get("diameter") is not None:
+                r_raw = 0.5 * abs(_as_float(p.get("diameter"), 0.12))
+            if r_raw is None and p.get("width") is not None:
+                r_raw = 0.5 * abs(_as_float(p.get("width"), 0.12))
+            if r_raw is None and sz_cap is not None:
+                dims = sorted(abs(_as_float(v, 0.12)) for v in sz_cap[:3])
+                r_raw = 0.5 * dims[1]
+            r = max(0.004, abs(_as_float(r_raw, 0.06)))
+            len_raw = p.get("len", p.get("length", p.get("h", p.get("height", p.get("l", p.get("span", p.get("depth")))))))
+            if len_raw is None and sz_cap is not None:
+                len_raw = max(abs(_as_float(v, 0.18)) for v in sz_cap[:3])
+            length = max(0.0, abs(_as_float(len_raw, 0.18)))
+            axis = str(p.get("axis") or "z").strip().lower()
+            if axis not in ("x", "y", "z"):
+                axis = "z"
+            rx_d, ry_d, rz_d = part_out["rot"]
+            if axis == "x" and abs(rx_d) <= 8.0 and abs(abs(ry_d) - 90.0) <= 8.0 and abs(rz_d) <= 8.0:
+                axis = "z"
+            elif axis == "y" and abs(abs(rx_d) - 90.0) <= 8.0 and abs(ry_d) <= 8.0 and abs(rz_d) <= 8.0:
+                axis = "z"
+            part_out["primitive"] = "capsule"
+            part_out["r"] = round(r, 5)
+            part_out["len"] = round(length, 5)
+            part_out["axis"] = axis
+            part_out["segments"] = int(max(8, min(36, round(_as_float(p.get("segments"), 20)))))
+            part_out["rings"] = int(max(4, min(16, round(_as_float(p.get("rings"), 8)))))
+        elif prim == "sphere":
+            r_vec = None
+            r_half = False
+            for rk in ("r", "radius", "radii"):
+                if isinstance(p.get(rk), (list, tuple)) and len(p.get(rk)) >= 3:
+                    r_vec = p.get(rk)
+                    break
+            if r_vec is None and isinstance(p.get("size"), (list, tuple)) and len(p.get("size")) >= 3:
+                r_vec = p.get("size")
+                r_half = True
+            if r_vec is not None:
+                rx_s = max(0.004, abs(_as_float(r_vec[0], 0.10)) * (0.5 if r_half else 1.0))
+                ry_s = max(0.004, abs(_as_float(r_vec[1], 0.10)) * (0.5 if r_half else 1.0))
+                rz_s = max(0.004, abs(_as_float(r_vec[2], 0.10)) * (0.5 if r_half else 1.0))
+                r = max(rx_s, ry_s, rz_s)
+                if part_out["scale"] == [1.0, 1.0, 1.0] and r > 0.004:
+                    part_out["scale"] = [round(rx_s / r, 4), round(ry_s / r, 4), round(rz_s / r, 4)]
+            else:
+                r_raw_s = p.get("r", p.get("radius", p.get("rad")))
+                if r_raw_s is None and p.get("diameter") is not None:
+                    r_raw_s = 0.5 * abs(_as_float(p.get("diameter"), 0.20))
+                r = max(0.004, abs(_as_float(r_raw_s, 0.10)))
+            part_out["primitive"] = "sphere"
+            part_out["r"] = round(r, 5)
+            part_out["segments"] = int(max(10, min(36, round(_as_float(p.get("segments"), 20)))))
+            part_out["rings"] = int(max(6, min(24, round(_as_float(p.get("rings"), 14)))))
+        elif prim == "cone":
+            sz_c = p.get("size") if isinstance(p.get("size"), (list, tuple)) and len(p.get("size")) >= 3 else None
+            is_disc = raw_prim in ("disc", "disk") or (prim == "cone" and raw_prim == "lathe" and re.search(r"(?:brim|hat_base|skirt|wheel|tire|shield|disc|disk|plate|plinth)", cand, re.I))
+            rb_def = 0.26 if is_disc else 0.08
+            rb_raw = p.get("r_bottom", p.get("radius_bottom", p.get("rb", p.get("r1", p.get("r", p.get("radius"))))))
+            if rb_raw is None and p.get("diameter") is not None:
+                rb_raw = 0.5 * abs(_as_float(p.get("diameter"), rb_def * 2.0))
+            if rb_raw is None and sz_c is not None:
+                rb_raw = 0.5 * max(abs(_as_float(sz_c[0], rb_def * 2.0)), abs(_as_float(sz_c[1], rb_def * 2.0)))
+            rb = max(0.0, abs(_as_float(rb_raw, rb_def)))
+            rt_def = rb if raw_prim in ("disc", "disk") else (0.14 if is_disc else 0.01)
+            rt = max(0.0, abs(_as_float(p.get("r_top", p.get("radius_top", p.get("rt", p.get("r2", rt_def)))), rt_def)))
+            if rb < 0.004 and rt < 0.004:
+                rb = 0.05
+            h_def = 0.035 if is_disc else 0.16
+            h_raw = p.get("h", p.get("height", p.get("len", p.get("length", p.get("thickness", p.get("depth"))))))
+            if h_raw is None and sz_c is not None:
+                h_raw = abs(_as_float(sz_c[2], h_def))
+            h = max(0.006, abs(_as_float(h_raw, h_def)))
+            part_out["primitive"] = "cone"
+            part_out["r_bottom"] = round(rb, 5)
+            part_out["r_top"] = round(rt, 5)
+            part_out["h"] = round(h, 5)
+            part_out["segments"] = int(max(6, min(36, round(_as_float(p.get("segments"), 20)))))
+        elif prim == "torus":
+            maj = max(0.008, abs(_as_float(p.get("major_r", p.get("r", 0.12)), 0.12)))
+            mnr = max(0.003, abs(_as_float(p.get("minor_r", p.get("tube_r", 0.025)), 0.025)))
+            part_out["primitive"] = "torus"
+            part_out["major_r"] = round(maj, 5)
+            part_out["minor_r"] = round(mnr, 5)
+            part_out["segments"] = int(max(10, min(36, round(_as_float(p.get("segments"), 24)))))
+            part_out["tube_segments"] = int(max(6, min(24, round(_as_float(p.get("tube_segments"), 12)))))
+        elif prim == "botanical_branch":
+            raw_pts = p.get("points") if isinstance(p.get("points"), list) else []
+            pts_out: list[list[float]] = []
+            for pt in raw_pts:
+                if isinstance(pt, (list, tuple)) and len(pt) >= 3:
+                    px = _as_float(pt[0], 0.0)
+                    py = _as_float(pt[1], 0.0)
+                    pz = _as_float(pt[2], 0.0)
+                    pr = max(0.005, abs(_as_float(pt[3], 0.08))) if len(pt) >= 4 else 0.08
+                    pts_out.append([round(px, 5), round(py, 5), round(pz, 5), round(pr, 5)])
+                elif isinstance(pt, dict):
+                    px = _as_float(pt.get("x"), 0.0)
+                    py = _as_float(pt.get("y"), 0.0)
+                    pz = _as_float(pt.get("z"), 0.0)
+                    pr = max(0.005, abs(_as_float(pt.get("r", pt.get("radius", 0.08)), 0.08)))
+                    pts_out.append([round(px, 5), round(py, 5), round(pz, 5), round(pr, 5)])
+            if len(pts_out) < 2:
+                pts_out = [[0.0, 0.0, 0.0, 0.24], [0.04, 0.01, 0.9, 0.16], [0.08, -0.02, 1.8, 0.09]]
+            part_out["primitive"] = "botanical_branch"
+            part_out["points"] = pts_out
+            part_out["segments"] = int(max(6, min(36, round(_as_float(p.get("segments"), 16)))))
+            fc = int(max(0, min(12, round(_as_float(p.get("flute_count"), 0)))))
+            if fc > 0:
+                part_out["flute_count"] = fc
+                part_out["flute_amp"] = round(max(0.0, min(0.45, _as_float(p.get("flute_amp"), 0.22))), 4)
+            fd = int(max(0, min(3, round(_as_float(p.get("fork_depth"), 1)))))
+            part_out["fork_depth"] = fd
+            part_out["fork_count"] = int(max(0, min(6, round(_as_float(p.get("fork_count"), 3)))))
+            if p.get("seed") is not None:
+                part_out["seed"] = int(max(1, round(_as_float(p.get("seed"), 1))))
+        elif prim == "leaf_spray":
+            sp_raw = p.get("spread") if isinstance(p.get("spread"), (list, tuple)) and len(p.get("spread")) >= 3 else None
+            if sp_raw is None and isinstance(p.get("size"), (list, tuple)) and len(p.get("size")) >= 3:
+                sp_raw = [0.5 * abs(_as_float(v, 0.9)) for v in p["size"][:3]]
+            if sp_raw is None:
+                rr = max(0.15, abs(_as_float(p.get("r", p.get("radius", 0.55)), 0.55)))
+                sp_raw = [rr, rr, rr * 0.65]
+            spread = [round(max(0.08, abs(_as_float(sp_raw[k], 0.55))), 4) for k in range(3)]
+            part_out["primitive"] = "leaf_spray"
+            part_out["spread"] = spread
+            part_out["leaf_count"] = int(max(20, min(800, round(_as_float(p.get("leaf_count"), 150)))))
+            part_out["leaf_len"] = round(max(0.03, min(0.45, _as_float(p.get("leaf_len"), 0.13))), 4)
+            part_out["leaf_width"] = round(max(0.012, min(0.28, _as_float(p.get("leaf_width"), 0.068))), 4)
+            lstyle = str(p.get("leaf_style") or _infer_leaf_style(name, cand)).strip().lower()
+            if lstyle not in ("broadleaf", "lanceolate", "needle", "blossom"):
+                lstyle = _infer_leaf_style(name, lstyle)
+            part_out["leaf_style"] = lstyle
+            part_out["twig_branches"] = int(max(0, min(12, round(_as_float(p.get("twig_branches"), 5)))))
+            if p.get("seed") is not None:
+                part_out["seed"] = int(max(1, round(_as_float(p.get("seed"), 42))))
+            part_out.pop("subdiv_levels", None)
+            part_out.pop("smooth_passes", None)
+        elif "primitive" not in part_out:
+            raw_sz = p.get("size") or p.get("extents") or p.get("dimensions") or p.get("dims")
+            if not (isinstance(raw_sz, (list, tuple)) and len(raw_sz) >= 3):
+                wx = p.get("width", p.get("w", p.get("dx")))
+                dy = p.get("depth", p.get("d", p.get("dy")))
+                hz = p.get("height", p.get("h", p.get("dz")))
+                if wx is not None or dy is not None or hz is not None:
+                    raw_sz = [_as_float(wx, 0.20), _as_float(dy, 0.20), _as_float(hz, 0.20)]
+            sz = [max(0.006, abs(v)) for v in _as_vec3(raw_sz, (0.20, 0.20, 0.20))]
+            bev = max(0.0, min(min(sz) * 0.42, _as_float(p.get("bevel"), min(sz) * 0.10)))
+            part_out["primitive"] = "beveled_box"
+            part_out["size"] = [round(v, 5) for v in sz]
+            part_out["bevel"] = round(bev, 5)
+            part_out["segments"] = int(max(1, min(8, round(_as_float(p.get("segments"), 3)))))
+
+        parts_out.append(part_out)
+
+    result = {
+        "version": 1,
+        "asset": asset_out,
+        "materials": mats_out,
+        "parts": parts_out,
+    }
+    if parts_out and _is_vehicle_subject(asset_out["name"], ""):
+        scale_g = max(0.05, asset_out["scale"])
+        wheel_cxs = [
+            0.5 * (b[0][0] + b[1][0])
+            for p in parts_out
+            if _WHEEL_NAME_RE.search(str(p.get("name") or ""))
+            for b in part_world_boxes(p, scale_g)[:1]
+        ]
+        if len(wheel_cxs) >= 2 and min(wheel_cxs) < -0.35 and max(wheel_cxs) > 0.35:
+            wheel_mid_x = 0.5 * (min(wheel_cxs) + max(wheel_cxs))
+            for p in parts_out:
+                nm = str(p.get("name") or "")
+                if not re.search(r"(?:body|shell|cabin|cab|hull|coach|carriage|fuselage|chassis|undertray|frame|roof)", nm, re.I):
+                    continue
+                if re.search(r"(?:hood|bonnet|bumper|grille|spoiler|wing|diffuser|splitter|mirror|headlight|taillight|window)", nm, re.I):
+                    continue
+                pbs = part_world_boxes(p, scale_g)
+                if not pbs:
+                    continue
+                lo_x, hi_x = pbs[0][0][0], pbs[0][1][0]
+                if (hi_x - lo_x) >= 1.5 and (lo_x > -0.15 or hi_x < 0.15):
+                    dx_world = wheel_mid_x - 0.5 * (lo_x + hi_x)
+                    p["at"][0] = round(p["at"][0] + dx_world / scale_g, 5)
+    if parts_out and ground_to_floor:
+        lo, _hi = estimate_blueprint_bounds(result)
+        dz = asset_out["ground_z"] - lo[2]
+        if math.isfinite(dz) and abs(dz) > 0.015:
+            scale_g = max(0.05, asset_out["scale"])
+            shift = dz / scale_g
+            for p in parts_out:
+                p["at"][2] = round(p["at"][2] + shift, 5)
+    return result
+
+
+def parse_blueprint_yaml(
+    reply: str,
+    *,
+    name: str,
+    archetype: str = "prop_creature",
+    min_parts: int = 4,
+    ground_to_floor: bool = True,
+) -> tuple[dict[str, Any] | None, str]:
+    """Extract, parse, and deterministically normalize an LLM YAML/JSON blueprint reply."""
+    raw = rewrite.parse_blueprint(reply)
+    is_json_text = raw.lstrip().startswith("{")
+    if not raw or (not is_json_text and len(raw.splitlines()) < 5) or len(raw) < 40:
+        return None, f"reply too short to be a blueprint ({len(raw.splitlines())} lines)"
+    try:
+        parsed = json.loads(raw) if is_json_text else yaml.safe_load(raw)
+    except Exception as e:  # noqa: BLE001
+        return None, f"invalid YAML/JSON blueprint: {e}"
+    if not isinstance(parsed, dict) or not isinstance(parsed.get("parts"), list):
+        return None, "blueprint must be a mapping containing a `parts` list"
+    norm = normalize_blueprint_dict(parsed, name=name, archetype=archetype, ground_to_floor=ground_to_floor)
+    if len(norm["parts"]) < min_parts:
+        return None, f"blueprint has only {len(norm['parts'])} valid part(s) (need at least {min_parts})"
+    return norm, "ok"
+
+
+def _rot_xyz(vx: float, vy: float, vz: float, rx_d: float, ry_d: float, rz_d: float) -> tuple[float, float, float]:
+    """Exact Euler XYZ rotation R = Rz(rz) * Ry(ry) * Rx(rx) matching Rust `agentrig-kit/src/geom.rs`."""
+    rx, ry, rz = math.radians(rx_d), math.radians(ry_d), math.radians(rz_d)
+    cx, sx = math.cos(rx), math.sin(rx)
+    vy, vz = vy * cx - vz * sx, vy * sx + vz * cx
+    cy, sy = math.cos(ry), math.sin(ry)
+    vx, vz = vx * cy + vz * sy, -vx * sy + vz * cy
+    cz, sz = math.cos(rz), math.sin(rz)
+    vx, vy = vx * cz - vy * sz, vx * sz + vy * cz
+    return vx, vy, vz
+
+
+def _part_local_extents(p: dict[str, Any]) -> tuple[float, float, float, float, float, float]:
+    """Return local `(x_lo, x_hi, y_lo, y_hi, z_lo, z_hi)` before rotation/translation."""
+    sc = _as_vec3(p.get("scale"), (1.0, 1.0, 1.0))
+    prim = str(p.get("primitive") or "").strip().lower()
+    prim = _PRIMITIVE_ALIASES.get(prim, prim)
+    x_lo, x_hi = -0.08, 0.08
+    y_lo, y_hi = -0.08, 0.08
+    z_lo, z_hi = -0.08, 0.08
+    if prim == "beveled_box":
+        sz = _as_vec3(p.get("size"), (0.2, 0.2, 0.2))
+        x_lo, x_hi = -0.5 * sz[0], 0.5 * sz[0]
+        y_lo, y_hi = -0.5 * sz[1], 0.5 * sz[1]
+        z_lo, z_hi = -0.5 * sz[2], 0.5 * sz[2]
+    elif prim == "sphere":
+        r = _as_float(p.get("r"), 0.1)
+        x_lo, x_hi = -r, r
+        y_lo, y_hi = -r, r
+        z_lo, z_hi = -r, r
+    elif prim == "capsule":
+        r = _as_float(p.get("r"), 0.06)
+        ln = _as_float(p.get("len"), 0.18)
+        axis = str(p.get("axis") or "z").lower()
+        half = 0.5 * ln + r
+        hx = half if axis == "x" else r
+        hy = half if axis == "y" else r
+        hz = half if axis == "z" else r
+        x_lo, x_hi = -hx, hx
+        y_lo, y_hi = -hy, hy
+        z_lo, z_hi = -hz, hz
+    elif prim == "cone":
+        r = max(_as_float(p.get("r_bottom"), 0.08), _as_float(p.get("r_top"), 0.0))
+        h = _as_float(p.get("h"), 0.16)
+        x_lo, x_hi = -r, r
+        y_lo, y_hi = -r, r
+        z_lo, z_hi = -0.5 * h, 0.5 * h
+    elif prim == "torus":
+        r = _as_float(p.get("major_r"), 0.12) + _as_float(p.get("minor_r"), 0.025)
+        m = _as_float(p.get("minor_r"), 0.025)
+        x_lo, x_hi = -r, r
+        y_lo, y_hi = -r, r
+        z_lo, z_hi = -m, m
+    elif prim == "loft":
+        sts = p.get("stations") or []
+        if sts:
+            zs = [_as_float(s.get("z"), 0.0) for s in sts]
+            rx = max(_as_float(s.get("rx"), 0.05) + abs(_as_float(s.get("ox"), 0.0)) for s in sts)
+            ry = max(_as_float(s.get("ry"), 0.05) + abs(_as_float(s.get("oy"), 0.0)) for s in sts)
+            x_lo, x_hi = -rx, rx
+            y_lo, y_hi = -ry, ry
+            z_lo, z_hi = min(zs), max(zs)
+            if z_hi - z_lo < 0.02:
+                mid = 0.5 * (z_lo + z_hi)
+                z_lo, z_hi = mid - 0.01, mid + 0.01
+    elif prim == "lathe":
+        prof = p.get("profile") or []
+        if prof:
+            rs = [abs(_as_float(pt[0], 0.05)) for pt in prof]
+            zs = [_as_float(pt[1], 0.0) for pt in prof]
+            rm = max(rs)
+            x_lo, x_hi = -rm, rm
+            y_lo, y_hi = -rm, rm
+            z_lo, z_hi = min(zs), max(zs)
+            if z_hi - z_lo < 0.02:
+                mid = 0.5 * (z_lo + z_hi)
+                z_lo, z_hi = mid - 0.01, mid + 0.01
+    elif prim == "extrude_poly":
+        pts = p.get("points") or []
+        if pts:
+            xs = [_as_float(pt[0], 0.0) for pt in pts]
+            ys = [_as_float(pt[1], 0.0) for pt in pts]
+            d = _as_float(p.get("depth"), 0.04)
+            x_lo, x_hi = min(xs), max(xs)
+            y_lo, y_hi = min(ys), max(ys)
+            z_lo, z_hi = -0.5 * d, 0.5 * d
+    elif prim == "botanical_branch":
+        pts = p.get("points") or []
+        if pts:
+            xs0 = [_as_float(pt[0], 0.0) - abs(_as_float(pt[3] if len(pt) >= 4 else 0.08, 0.08)) for pt in pts if isinstance(pt, (list, tuple)) and len(pt) >= 3]
+            xs1 = [_as_float(pt[0], 0.0) + abs(_as_float(pt[3] if len(pt) >= 4 else 0.08, 0.08)) for pt in pts if isinstance(pt, (list, tuple)) and len(pt) >= 3]
+            ys0 = [_as_float(pt[1], 0.0) - abs(_as_float(pt[3] if len(pt) >= 4 else 0.08, 0.08)) for pt in pts if isinstance(pt, (list, tuple)) and len(pt) >= 3]
+            ys1 = [_as_float(pt[1], 0.0) + abs(_as_float(pt[3] if len(pt) >= 4 else 0.08, 0.08)) for pt in pts if isinstance(pt, (list, tuple)) and len(pt) >= 3]
+            zs0 = [_as_float(pt[2], 0.0) for pt in pts if isinstance(pt, (list, tuple)) and len(pt) >= 3]
+            zs1 = [_as_float(pt[2], 0.0) for pt in pts if isinstance(pt, (list, tuple)) and len(pt) >= 3]
+            if xs0:
+                x_lo, x_hi = min(xs0), max(xs1)
+                y_lo, y_hi = min(ys0), max(ys1)
+                z_lo, z_hi = min(zs0), max(zs1)
+    elif prim == "leaf_spray":
+        sp = _as_vec3(p.get("spread"), (0.55, 0.55, 0.35))
+        ll = _as_float(p.get("leaf_len"), 0.13)
+        x_lo, x_hi = -(sp[0] + 0.5 * ll), sp[0] + 0.5 * ll
+        y_lo, y_hi = -(sp[1] + 0.5 * ll), sp[1] + 0.5 * ll
+        z_lo, z_hi = -(sp[2] * 0.65), sp[2] + 0.5 * ll
+    return (
+        x_lo * sc[0], x_hi * sc[0],
+        y_lo * sc[1], y_hi * sc[1],
+        z_lo * sc[2], z_hi * sc[2],
     )
 
-    if archetype == "biped":
-        h = max(0.60, span_z)
-        s = h / 1.72
-        hip_y = max(0.05, min(0.14 * s, span_y * 0.24))
-        sh_y = max(0.09, min(0.21 * s, span_y * 0.36))
-        el_y = sh_y + 0.14 * s
-        wr_y = sh_y + 0.26 * s
-        bd = "\n".join([
-            f"// Auto-scaffolded AgentRig biped wrapper for {slug} (archetype: biped)",
-            f'asset_body = load("{mesh_rel}")',
-            "rig = asset_body",
-            f'  | skeleton("{slug}")',
-            f'  | bone("pelvis", head={_fmt3(cx, cy, z_min + 0.51 * h)}, tail={_fmt3(cx, cy, z_min + 0.62 * h)}, tag="pelvis")',
-            f'  | bone("spine", parent="pelvis", head={_fmt3(cx, cy, z_min + 0.62 * h)}, tail={_fmt3(cx, cy, z_min + 0.74 * h)}, tag="spine")',
-            f'  | bone("chest", parent="spine", head={_fmt3(cx, cy, z_min + 0.74 * h)}, tail={_fmt3(cx, cy, z_min + 0.86 * h)}, tag="chest")',
-            f'  | bone("head", parent="chest", head={_fmt3(cx, cy, z_min + 0.86 * h)}, tail={_fmt3(cx, cy, z_min + 0.98 * h)}, tag="head")',
-            f'  | bone("thigh_L", parent="pelvis", head={_fmt3(cx, cy + hip_y, z_min + 0.51 * h)}, tail={_fmt3(cx, cy + hip_y, z_min + 0.27 * h)}, tag="leg_L")',
-            f'  | bone("shin_L", parent="thigh_L", head={_fmt3(cx, cy + hip_y, z_min + 0.27 * h)}, tail={_fmt3(cx, cy + hip_y, z_min + 0.03 * h)}, tag="leg_L")',
-            f'  | bone("foot_L", parent="shin_L", head={_fmt3(cx, cy + hip_y, z_min + 0.03 * h)}, tail={_fmt3(cx + 0.08 * s, cy + hip_y, z_min + 0.02 * h)}, tag="foot_L")',
-            f'  | bone("thigh_R", parent="pelvis", head={_fmt3(cx, cy - hip_y, z_min + 0.51 * h)}, tail={_fmt3(cx, cy - hip_y, z_min + 0.27 * h)}, tag="leg_R")',
-            f'  | bone("shin_R", parent="thigh_R", head={_fmt3(cx, cy - hip_y, z_min + 0.27 * h)}, tail={_fmt3(cx, cy - hip_y, z_min + 0.03 * h)}, tag="leg_R")',
-            f'  | bone("foot_R", parent="shin_R", head={_fmt3(cx, cy - hip_y, z_min + 0.03 * h)}, tail={_fmt3(cx + 0.08 * s, cy - hip_y, z_min + 0.02 * h)}, tag="foot_R")',
-            f'  | bone("upper_arm_L", parent="chest", head={_fmt3(cx, cy + sh_y, z_min + 0.80 * h)}, tail={_fmt3(cx, cy + el_y, z_min + 0.65 * h)}, tag="arm_L")',
-            f'  | bone("forearm_L", parent="upper_arm_L", head={_fmt3(cx, cy + el_y, z_min + 0.65 * h)}, tail={_fmt3(cx, cy + wr_y, z_min + 0.52 * h)}, tag="arm_L")',
-            f'  | bone("upper_arm_R", parent="chest", head={_fmt3(cx, cy - sh_y, z_min + 0.80 * h)}, tail={_fmt3(cx, cy - el_y, z_min + 0.65 * h)}, tag="arm_R")',
-            f'  | bone("forearm_R", parent="upper_arm_R", head={_fmt3(cx, cy - el_y, z_min + 0.65 * h)}, tail={_fmt3(cx, cy - wr_y, z_min + 0.52 * h)}, tag="arm_R")',
-            '  | bind_skin(mesh="asset_body", res=48, mode="cor")',
-            "",
-            "idle = rig",
-            '  | animate(name="idle", duration=1.5, fps=30, loop=true)',
-            "  | idle_breathe(amp=0.8)",
-            "",
-            "walk = rig",
-            '  | animate(name="walk", duration=0.9, fps=30, loop=true)',
-            "  | walk_cycle(speed=1.1)",
-            "",
-            "run = rig",
-            '  | animate(name="run", duration=0.7, fps=30, loop=true)',
-            "  | run_cycle(speed=2.8)",
-            "",
-            "pack = pack_clips([idle, walk, run])",
-            "  | state_machine(",
-            '      name="BipedSM",',
-            '      entry="idle",',
-            "      transitions=[",
-            '        ("idle", "walk", 0.20, "speed > 0.2"),',
-            '        ("walk", "run", 0.18, "speed > 2.0"),',
-            '        ("run", "walk", 0.20, "speed <= 2.0"),',
-            '        ("walk", "idle", 0.25, "speed <= 0.2")',
-            "      ]",
-            "    )",
-            lint_line,
-            "",
-        ])
-        return bd, ["idle", "walk", "run"], "BipedSM"
 
-    if archetype == "quadruped":
-        # Place canonical quadruped bones proportionally inside the sculpted mesh AABB.
-        body_z = z_min + 0.56 * span_z
-        knee_z = z_min + 0.28 * span_z
-        paw_z = z_min + 0.02 * span_z
-        x_pelvis = cx - 0.22 * span_x
-        x_spine = cx
-        x_chest = cx + 0.20 * span_x
-        x_neck = cx + 0.34 * span_x
-        x_head = cx + 0.44 * span_x
-        x_tail1 = cx - 0.34 * span_x
-        x_tail2 = cx - 0.46 * span_x
-        leg_y = max(0.03, min(0.24 * span_y, 0.22 * span_x))
-        trot_speed = max(0.6, min(2.4, span_x * 1.4))
-        gallop_speed = max(1.2, min(4.5, span_x * 2.6))
-        bd = "\n".join([
-            f"// Auto-scaffolded AgentRig quadruped wrapper for {slug} (archetype: quadruped)",
-            f'asset_body = load("{mesh_rel}")',
-            "rig = asset_body",
-            f'  | skeleton("{slug}")',
-            f'  | bone("pelvis", head={_fmt3(x_pelvis, cy, body_z)}, tail={_fmt3(x_spine, cy, body_z + 0.02 * span_z)}, tag="pelvis")',
-            f'  | bone("spine", parent="pelvis", head={_fmt3(x_spine, cy, body_z + 0.02 * span_z)}, tail={_fmt3(x_chest, cy, body_z + 0.04 * span_z)}, tag="spine")',
-            f'  | bone("chest", parent="spine", head={_fmt3(x_chest, cy, body_z + 0.04 * span_z)}, tail={_fmt3(x_neck, cy, body_z + 0.14 * span_z)}, tag="chest")',
-            f'  | bone("neck", parent="chest", head={_fmt3(x_neck, cy, body_z + 0.14 * span_z)}, tail={_fmt3(x_head, cy, z_min + 0.84 * span_z)}, tag="neck")',
-            f'  | bone("head", parent="neck", head={_fmt3(x_head, cy, z_min + 0.84 * span_z)}, tail={_fmt3(x_head + 0.10 * span_x, cy, z_min + 0.88 * span_z)}, tag="head")',
-            f'  | bone("tail_1", parent="pelvis", head={_fmt3(x_pelvis, cy, body_z)}, tail={_fmt3(x_tail1, cy, body_z + 0.05 * span_z)}, tag="tail")',
-            f'  | bone("tail_2", parent="tail_1", head={_fmt3(x_tail1, cy, body_z + 0.05 * span_z)}, tail={_fmt3(x_tail2, cy, body_z + 0.14 * span_z)}, tag="tail")',
-            f'  | bone("thigh_FL", parent="chest", head={_fmt3(x_chest, cy + leg_y, body_z)}, tail={_fmt3(x_chest, cy + leg_y, knee_z)}, tag="leg_FL")',
-            f'  | bone("shin_FL", parent="thigh_FL", head={_fmt3(x_chest, cy + leg_y, knee_z)}, tail={_fmt3(x_chest, cy + leg_y, paw_z)}, tag="foot_FL")',
-            f'  | bone("thigh_FR", parent="chest", head={_fmt3(x_chest, cy - leg_y, body_z)}, tail={_fmt3(x_chest, cy - leg_y, knee_z)}, tag="leg_FR")',
-            f'  | bone("shin_FR", parent="thigh_FR", head={_fmt3(x_chest, cy - leg_y, knee_z)}, tail={_fmt3(x_chest, cy - leg_y, paw_z)}, tag="foot_FR")',
-            f'  | bone("thigh_BL", parent="pelvis", head={_fmt3(x_pelvis, cy + leg_y, body_z)}, tail={_fmt3(x_pelvis, cy + leg_y, knee_z)}, tag="leg_BL")',
-            f'  | bone("shin_BL", parent="thigh_BL", head={_fmt3(x_pelvis, cy + leg_y, knee_z)}, tail={_fmt3(x_pelvis, cy + leg_y, paw_z)}, tag="foot_BL")',
-            f'  | bone("thigh_BR", parent="pelvis", head={_fmt3(x_pelvis, cy - leg_y, body_z)}, tail={_fmt3(x_pelvis, cy - leg_y, knee_z)}, tag="leg_BR")',
-            f'  | bone("shin_BR", parent="thigh_BR", head={_fmt3(x_pelvis, cy - leg_y, knee_z)}, tail={_fmt3(x_pelvis, cy - leg_y, paw_z)}, tag="foot_BR")',
-            '  | bind_skin(mesh="asset_body", res=48, mode="cor")',
-            "",
-            "idle = rig",
-            '  | animate(name="idle", duration=1.6, fps=30, loop=true)',
-            "  | idle_breathe(amp=0.45)",
-            "",
-            "trot = rig",
-            '  | animate(name="trot", duration=0.8, fps=30, loop=true)',
-            f'  | quadruped_gait("trot", speed={trot_speed:.2f})',
-            "",
-            "gallop = rig",
-            '  | animate(name="gallop", duration=0.6, fps=30, loop=true)',
-            f'  | quadruped_gait("gallop", speed={gallop_speed:.2f})',
-            "",
-            "pack = pack_clips([idle, trot, gallop])",
-            "  | state_machine(",
-            '      name="QuadrupedSM",',
-            '      entry="idle",',
-            "      transitions=[",
-            '        ("idle", "trot", 0.20, "speed > 0.1"),',
-            '        ("trot", "gallop", 0.20, "speed > 2.5"),',
-            '        ("gallop", "trot", 0.20, "speed <= 2.5"),',
-            '        ("trot", "idle", 0.25, "speed <= 0.1")',
-            "      ]",
-            "    )",
-            lint_line,
-            "",
-        ])
-        return bd, ["idle", "trot", "gallop"], "QuadrupedSM"
+def _part_local_sample_points(p: dict[str, Any]) -> list[tuple[float, float, float]]:
+    """Return tight local-space extremal sample points (scaled by part.scale) matching Rust `geom.rs`."""
+    sc = _as_vec3(p.get("scale"), (1.0, 1.0, 1.0))
+    prim = str(p.get("primitive") or "").strip().lower()
+    prim = _PRIMITIVE_ALIASES.get(prim, prim)
+    pts: list[tuple[float, float, float]] = []
+    if prim == "loft":
+        sts = p.get("stations") or []
+        for s in sts:
+            if not isinstance(s, dict):
+                continue
+            z = _as_float(s.get("z"), 0.0)
+            rx = abs(_as_float(s.get("rx"), 0.05))
+            ry = abs(_as_float(s.get("ry"), 0.05))
+            ox = _as_float(s.get("ox"), 0.0)
+            oy = _as_float(s.get("oy"), 0.0)
+            for sx in (ox - rx, ox + rx):
+                for sy in (oy - ry, oy + ry):
+                    pts.append((sx * sc[0], sy * sc[1], z * sc[2]))
+    elif prim == "lathe":
+        prof = p.get("profile") or []
+        for pt in prof:
+            if isinstance(pt, (list, tuple)) and len(pt) >= 2:
+                r = abs(_as_float(pt[0], 0.05))
+                z = _as_float(pt[1], 0.0)
+                for sx in (-r, r):
+                    for sy in (-r, r):
+                        pts.append((sx * sc[0], sy * sc[1], z * sc[2]))
+    elif prim == "extrude_poly":
+        poly = p.get("points") or []
+        hz = 0.5 * abs(_as_float(p.get("depth"), 0.04))
+        for pt in poly:
+            if isinstance(pt, (list, tuple)) and len(pt) >= 2:
+                x = _as_float(pt[0], 0.0)
+                y = _as_float(pt[1], 0.0)
+                pts.append((x * sc[0], y * sc[1], -hz * sc[2]))
+                pts.append((x * sc[0], y * sc[1], hz * sc[2]))
+    elif prim == "botanical_branch":
+        for pt in (p.get("points") or []):
+            if isinstance(pt, (list, tuple)) and len(pt) >= 3:
+                px, py, pz = _as_float(pt[0], 0.0), _as_float(pt[1], 0.0), _as_float(pt[2], 0.0)
+                pr = abs(_as_float(pt[3] if len(pt) >= 4 else 0.08, 0.08))
+                for sx in (px - pr, px + pr):
+                    for sy in (py - pr, py + pr):
+                        pts.append((sx * sc[0], sy * sc[1], pz * sc[2]))
+    if not pts:
+        x0, x1, y0, y1, z0, z1 = _part_local_extents(p)
+        for dx in (x0, x1):
+            for dy in (y0, y1):
+                for dz in (z0, z1):
+                    pts.append((dx, dy, dz))
+    return pts
 
-    # Architecture or generic prop/creature: grounded root + upper spine bone with gentle ambient idle.
-    # Single-clip assets omit state_machine() so Godot never sees an empty transitions table.
-    amp = 0.12 if archetype == "architecture" else 0.35
-    z1 = z_min + 0.35 * span_z
-    z2 = z_min + 0.72 * span_z
-    z3 = z_min + 0.96 * span_z
-    bd = "\n".join([
-        f"// Auto-scaffolded AgentRig wrapper for {slug} (archetype: {archetype})",
-        f'asset_body = load("{mesh_rel}")',
-        "rig = asset_body",
-        f'  | skeleton("{slug}")',
-        f'  | bone("pelvis", head={_fmt3(cx, cy, z_min + 0.02 * span_z)}, tail={_fmt3(cx, cy, z1)}, tag="pelvis")',
-        f'  | bone("spine", parent="pelvis", head={_fmt3(cx, cy, z1)}, tail={_fmt3(cx, cy, z2)}, tag="spine")',
-        f'  | bone("chest", parent="spine", head={_fmt3(cx, cy, z2)}, tail={_fmt3(cx, cy, z3)}, tag="chest")',
-        '  | bind_skin(mesh="asset_body", res=24, mode="cor")',
-        "",
-        "idle = rig",
-        '  | animate(name="idle", duration=2.0, fps=30, loop=true)',
-        f"  | idle_breathe(amp={amp:.2f})",
-        "",
-        "pack = pack_clips([idle])",
-        lint_line,
-        "",
-    ])
-    return bd, ["idle"], None
+
+def part_world_boxes(p: dict[str, Any], scale_global: float = 1.0) -> list[tuple[list[float], list[float]]]:
+    """Compute world-space AABB(s) for a blueprint part (1 box normally, 2 if `mirror_y: true`)."""
+    at = _as_vec3(p.get("at"), (0.0, 0.0, 0.0))
+    rot = _as_vec3(p.get("rot"), (0.0, 0.0, 0.0))
+    sample_pts = _part_local_sample_points(p)
+
+    def _one(at_v: list[float], rot_v: list[float]) -> tuple[list[float], list[float]]:
+        lo = [math.inf, math.inf, math.inf]
+        hi = [-math.inf, -math.inf, -math.inf]
+        for dx, dy, dz in sample_pts:
+            wx, wy, wz = _rot_xyz(dx, dy, dz, rot_v[0], rot_v[1], rot_v[2])
+            px = (at_v[0] + wx) * scale_global
+            py = (at_v[1] + wy) * scale_global
+            pz = (at_v[2] + wz) * scale_global
+            lo[0], hi[0] = min(lo[0], px), max(hi[0], px)
+            lo[1], hi[1] = min(lo[1], py), max(hi[1], py)
+            lo[2], hi[2] = min(lo[2], pz), max(hi[2], pz)
+        return lo, hi
+
+    boxes = [_one(at, rot)]
+    if p.get("mirror_y"):
+        # Mirror world-space box across Y=0 to match Rust `RawMesh::mirror_y()`.
+        blo, bhi = boxes[0]
+        boxes.append([[blo[0], -bhi[1], blo[2]], [bhi[0], -blo[1], bhi[2]]])
+    return boxes
+
+
+def estimate_blueprint_bounds(bp: dict[str, Any]) -> tuple[list[float], list[float]]:
+    """Compute an approximate world-space AABB ``(lo, hi)`` of a Blueprint in meters."""
+    lo = [math.inf, math.inf, math.inf]
+    hi = [-math.inf, -math.inf, -math.inf]
+    scale_global = _as_float((bp.get("asset") or {}).get("scale"), 1.0)
+    for p in bp.get("parts") or []:
+        if not isinstance(p, dict):
+            continue
+        for blo, bhi in part_world_boxes(p, scale_global):
+            for i in range(3):
+                lo[i] = min(lo[i], blo[i])
+                hi[i] = max(hi[i], bhi[i])
+    if not all(math.isfinite(v) for v in lo + hi):
+        return [-0.5, -0.5, 0.0], [0.5, 0.5, 1.0]
+    return lo, hi
+
+
+def _aabb_gap(a_lo: list[float], a_hi: list[float], b_lo: list[float], b_hi: list[float]) -> tuple[float, list[float]]:
+    """Euclidean gap between two 3D AABBs (0.0 if touching/overlapping) and translation from A toward B."""
+    vec = [0.0, 0.0, 0.0]
+    for i in range(3):
+        if a_hi[i] < b_lo[i]:
+            vec[i] = b_lo[i] - a_hi[i]
+        elif b_hi[i] < a_lo[i]:
+            vec[i] = b_hi[i] - a_lo[i]
+    dist = math.sqrt(vec[0] * vec[0] + vec[1] * vec[1] + vec[2] * vec[2])
+    return dist, vec
+
+
+def blueprint_weld_tolerance(bp: dict[str, Any]) -> float:
+    """The distance under which two parts count as one welded body.
+
+    Mirrors `agentrig-kit critic` (`kit/agentrig-kit/src/critic.rs`):
+    ``(bbox_diagonal * 0.004).clamp(0.003, 0.010)``.
+
+    The Stage-2 audit has to agree with the critic here. A repair that satisfies the audit
+    but leaves a part outside the main body is still rejected by the critic one step later,
+    so both gates must measure "detached" the same way.
+    """
+    lo, hi = estimate_blueprint_bounds(bp)
+    diag = math.sqrt(sum((hi[k] - lo[k]) ** 2 for k in range(3)))
+    if diag <= 1e-6:
+        return 0.003
+    return max(0.003, min(0.010, diag * 0.004))
+
+
+def blueprint_part_groups(bp: dict[str, Any]) -> tuple[list[list[int]], float]:
+    """Group blueprint parts into connected bodies, the way the critic's weld test does.
+
+    Two parts belong to the same body when their world AABBs are no further apart than the
+    weld tolerance. A pairwise "distance to the nearest part" test is not enough: a whole
+    leg cluster can be internally consistent and still float away from the body, and every
+    member of that cluster is then judged against its own neighbour instead of the body.
+
+    Returns ``(groups, weld_tolerance)``; ``groups`` holds lists of part indices.
+    """
+    parts = [p for p in (bp.get("parts") or []) if isinstance(p, dict)]
+    scale_global = max(0.05, _as_float((bp.get("asset") or {}).get("scale"), 1.0))
+    boxes = [part_world_boxes(p, scale_global) for p in parts]
+    tol = blueprint_weld_tolerance(bp)
+    n = len(parts)
+    parent = list(range(n))
+
+    def find(i: int) -> int:
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    for i in range(n):
+        for j in range(i + 1, n):
+            d = min(
+                _aabb_gap(a[0], a[1], b[0], b[1])[0]
+                for a in boxes[i] for b in boxes[j]
+            )
+            if d <= tol:
+                ri, rj = find(i), find(j)
+                if ri != rj:
+                    parent[max(ri, rj)] = min(ri, rj)
+    groups: dict[int, list[int]] = {}
+    for i in range(n):
+        groups.setdefault(find(i), []).append(i)
+    return list(groups.values()), tol
+
+
+def blueprint_max_lift(bp: dict[str, Any], indices: list[int]) -> float:
+    """How far (metres, up) the given parts may be lifted before they leave the floor.
+
+    A part that carries the ground contact may not float: `agentrig-kit critic` checks the
+    asset's lowest Z against `ground_z`, and the auditor checks that the paws rest on it.
+    """
+    parts = [p for p in (bp.get("parts") or []) if isinstance(p, dict)]
+    ground_z = _as_float((bp.get("asset") or {}).get("ground_z"), 0.0)
+    scale_global = max(0.05, _as_float((bp.get("asset") or {}).get("scale"), 1.0))
+    limit = math.inf
+    for i in indices:
+        if not (0 <= i < len(parts)):
+            continue
+        boxes = part_world_boxes(parts[i], scale_global)
+        if not boxes:
+            continue
+        bottom = min(lo[2] for lo, _hi in boxes)
+        if bottom <= ground_z + 0.03:
+            limit = min(limit, max(0.0, (ground_z + 0.03) - bottom))
+    return limit
+
+
+def blueprint_detached_groups(bp: dict[str, Any]) -> list[dict[str, Any]]:
+    """Every group of parts that is not part of the main body, with its gap to that body.
+
+    Mirrors the critic's `floating_part` check: a part outside the largest connected body
+    is floating, no matter how close it is to the rest of its own cluster.
+    """
+    parts = [p for p in (bp.get("parts") or []) if isinstance(p, dict)]
+    if len(parts) < 2:
+        return []
+    scale_global = max(0.05, _as_float((bp.get("asset") or {}).get("scale"), 1.0))
+    boxes = [part_world_boxes(p, scale_global) for p in parts]
+    groups, _tol = blueprint_part_groups(bp)
+    if len(groups) <= 1:
+        return []
+    main = max(groups, key=len)
+    out: list[dict[str, Any]] = []
+    for grp in groups:
+        if grp is main:
+            continue
+        best: dict[str, Any] | None = None
+        for i in grp:
+            for j in main:
+                for a in boxes[i]:
+                    for b in boxes[j]:
+                        d, vec = _aabb_gap(a[0], a[1], b[0], b[1])
+                        if best is None or d < best["gap"]:
+                            best = {
+                                "gap": d,
+                                "delta": list(vec),
+                                "anchor": i,
+                                "anchor_name": str(parts[i].get("name") or ""),
+                                "nearest": str(parts[j].get("name") or ""),
+                            }
+        if best is None:
+            continue
+        out.append({
+            "members": list(grp),
+            "names": [str(parts[i].get("name") or "") for i in grp],
+            **best,
+        })
+    tol = blueprint_part_groups(bp)[1]
+    for i in main:
+        if len(boxes[i]) != 2:
+            continue
+        rbox = boxes[i][1]
+        best_r: dict[str, Any] | None = None
+        for j in main:
+            if j == i:
+                continue
+            for b in boxes[j]:
+                d_r, vec_r = _aabb_gap(rbox[0], rbox[1], b[0], b[1])
+                if best_r is None or d_r < best_r["gap"]:
+                    best_r = {
+                        "gap": d_r,
+                        "delta": [vec_r[0], -vec_r[1], vec_r[2]],
+                        "anchor": i,
+                        "anchor_name": str(parts[i].get("name") or ""),
+                        "nearest": str(parts[j].get("name") or ""),
+                    }
+        if best_r is not None and float(best_r["gap"]) > tol:
+            out.append({
+                "members": [i],
+                "names": [str(parts[i].get("name") or "")],
+                **best_r,
+            })
+    return out
+
+
+_PLANAR_NAME_RE = re.compile(
+    r"(?:wing_?(?:membrane|web|flap|sheet|cloth|panel)|membrane|sail|dorsal_?fin|tail_?fin|cape|banner|flag|blade_?flat)",
+    re.I,
+)
+_TAIL_NAME_RE = re.compile(r"(?:^|_)tail(?:_|$|\d)", re.I)
+_WING_NAME_RE = re.compile(r"(?:^|_)wing(?:_|$|\d)", re.I)
+_TORSO_NAME_RE = re.compile(r"(?:^|_)(?:torso|body|chest|ribcage|spine_guard|belly|abdomen|chassis|hull|fuselage)(?:_|$|\d)", re.I)
+#: Garment parts. They are not torso mass, so they never count towards the torso half-width or
+#: the torso stack. This list must NOT contain body parts: a name like `ribcage` or `chest`
+#: here would drop the whole torso from the measurement set and silently disable every rule
+#: that needs a torso (collapsed arms, collapsed legs, buried legs).
+_OUTERWEAR_NAME_RE = re.compile(r"(?:cloak|cape|robe|skirt|dress|coat|mantle|poncho|drape|gown|shawl|sleeve|brim|hat|wing|broom)", re.I)
+#: A segmented ribcage/chest is torso mass (it belongs to the torso stack) but must not be
+#: judged as if it were the whole torso: a short segment of a tall segmented trunk is wider
+#: than it is tall, which is not a bloat.
+_SEGMENTED_TORSO_NAME_RE = re.compile(r"(?:ribcage|chest)", re.I)
+_LEG_NAME_RE = re.compile(r"(?:^|_)(?:legs?|thighs?|shins?|shanks?|calf|calves|femur|tibia|forelegs?|hindlegs?|hind_legs?|front_legs?|back_legs?|paws?|hoof|hooves|foot|feet|boots?|hocks?|ankles?)(?:_|$|\d)", re.I)
+_HEAD_NECK_RE = re.compile(r"(?:^|_)(?:head|neck|skull|snout|jaw|muzzle|cranium)(?:_|$|\d)", re.I)
+_WHEEL_NAME_RE = re.compile(
+    r"(?:^|_)(?:wheel|tire|tyre)(?:_(?:[flrb]{1,2}|left|right|front|rear|mid|axle|assembly|\d+)|$)",
+    re.I,
+)
+_VEH_BODY_NAME_RE = re.compile(
+    r"(?:^|_)(?:chassis|frame|cabin|body|cab|underbody|floor_pan|hull|fuselage)(?:_|$|\d)",
+    re.I,
+)
+_VEH_FRONT_NAME_RE = re.compile(
+    r"(?:^|_)(?:front|windshield|grille|headlight|headlamp|hood|bonnet|cowcatcher)(?:_|$|\d)",
+    re.I,
+)
+_VEH_REAR_NAME_RE = re.compile(
+    r"(?:^|_)(?:rear|back|taillight|taillamp|tailgate|exhaust)(?:_|$|\d)",
+    re.I,
+)
+
+
+def blueprint_torso_indexes(bp: dict[str, Any]) -> set[int]:
+    """Part indices the audit treats as the torso.
+
+    Garment parts are not torso mass, so they never count towards the torso half-width or the
+    torso stack. Excluding them must never leave the audit *without* a torso: the collapsed-arm,
+    collapsed-leg and buried-leg rules all need a torso half-width and a torso bottom. If every
+    torso-named part is a garment, the garment parts are used instead - a worse measurement
+    beats no measurement.
+
+    This is the single source of truth for "which parts are the torso": the audit and
+    `surgical_repair.py` both call it, so a repair can never disagree with the audit about
+    what it is repairing.
+    """
+    parts = [p for p in (bp.get("parts") or []) if isinstance(p, dict)]
+    torso: set[int] = set()
+    fallback: set[int] = set()
+    for i, p in enumerate(parts):
+        nm = str(p.get("name") or "")
+        if not _TORSO_NAME_RE.search(nm):
+            continue
+        fallback.add(i)
+        if not _OUTERWEAR_NAME_RE.search(nm):
+            torso.add(i)
+    return torso or fallback
+
+
+def audit_blueprint_structure(bp: dict[str, Any]) -> list[dict[str, str]]:
+    """Subject-agnostic geometric & anatomical sanity audit for any `agentrig-kit` Blueprint.
+
+    Catches high-severity structural bugs (wrong primitive for flat membranes, tails sweeping
+    forward into the torso, vertical stick wings, legs buried in a ground-scraping egg belly,
+    bloated blob torsos, and detached floating primary parts) with exact Euler/coordinate fixes.
+    """
+    if not isinstance(bp, dict):
+        return []
+    parts = [p for p in (bp.get("parts") or []) if isinstance(p, dict)]
+    if len(parts) < 2:
+        return []
+
+    scale_global = max(0.05, _as_float((bp.get("asset") or {}).get("scale"), 1.0))
+    all_lo, all_hi = estimate_blueprint_bounds(bp)
+    total_x = max(0.05, all_hi[0] - all_lo[0])
+    total_y = max(0.05, all_hi[1] - all_lo[1])
+    total_z = max(0.05, all_hi[2] - all_lo[2])
+
+    boxes_by_part: list[tuple[dict[str, Any], list[tuple[list[float], list[float]]]]] = [
+        (p, part_world_boxes(p, scale_global)) for p in parts
+    ]
+
+    torso_idx = blueprint_torso_indexes(bp)
+    torso_boxes: list[tuple[list[float], list[float]]] = []
+    leg_boxes: list[tuple[list[float], list[float]]] = []
+    has_head_or_neck = False
+    has_tail = False
+    for i, (p, pboxes) in enumerate(boxes_by_part):
+        nm = str(p.get("name") or "")
+        if i in torso_idx:
+            torso_boxes.extend(pboxes)
+        if _LEG_NAME_RE.search(nm):
+            leg_boxes.extend(pboxes)
+        if _HEAD_NECK_RE.search(nm):
+            has_head_or_neck = True
+        if _TAIL_NAME_RE.search(nm):
+            has_tail = True
+
+    torso_min_x = min((b[0][0] for b in torso_boxes), default=all_lo[0])
+    torso_max_x = max((b[1][0] for b in torso_boxes), default=all_hi[0])
+    torso_max_y = max((max(abs(b[0][1]), abs(b[1][1])) for b in torso_boxes), default=total_y * 0.3)
+    torso_min_z = min((b[0][2] for b in torso_boxes), default=all_lo[2])
+    torso_max_z = max((b[1][2] for b in torso_boxes), default=all_hi[2])
+
+    asset_cat_top = str((bp.get("asset") or {}).get("category") or "").strip().lower()
+    is_upright_biped = (asset_cat_top == "biped") or (asset_cat_top != "quadruped" and not has_tail and total_z > 1.15 * total_x)
+
+    findings: list[dict[str, str]] = []
+
+    for p, pboxes in boxes_by_part:
+        nm = str(p.get("name") or "part")
+        prim = str(p.get("primitive") or "")
+        rot = _as_vec3(p.get("rot"), (0.0, 0.0, 0.0))
+        blo, bhi = pboxes[0]
+        span_x = bhi[0] - blo[0]
+        span_y = bhi[1] - blo[1]
+        span_z = bhi[2] - blo[2]
+
+        if prim == "lathe" and _PLANAR_NAME_RE.search(nm):
+            findings.append({
+                "code": "LATHE_PLANAR_PART",
+                "severity": "major",
+                "part": nm,
+                "issue": f"Part '{nm}' uses `lathe` (a 360-degree revolved cup/vase) for a flat planar feature.",
+                "fix_hint": f"Replace '{nm}' with thin `extrude_poly` (depth 0.015..0.04) or thin `beveled_box` so it forms a flat membrane/web/fin instead of a vertical cup.",
+            })
+
+        if _TAIL_NAME_RE.search(nm) and prim in ("loft", "capsule", "cone"):
+            _, _, _, _, lz0, lz1 = _part_local_extents(p)
+            dir_x, _dir_y, _dir_z = _rot_xyz(0.0, 0.0, 1.0, rot[0], rot[1], rot[2])
+            if (lz1 > max(0.05, abs(lz0) * 1.2) and dir_x > 0.45) or (
+                torso_boxes and blo[0] >= torso_min_x - 0.05 and bhi[0] > torso_min_x + 0.35 * max(0.1, torso_max_x - torso_min_x) and span_x >= 0.35
+            ):
+                findings.append({
+                    "code": "TAIL_SWEEPS_FORWARD",
+                    "severity": "major",
+                    "part": nm,
+                    "issue": (
+                        f"Tail part '{nm}' sweeps FORWARD along +X (x={blo[0]:.2f}..{bhi[0]:.2f}m, rot={rot}) "
+                        "inside the body instead of trailing behind -X."
+                    ),
+                    "fix_hint": (
+                        f"Set '{nm}' `rot` to `[0.0, -90.0, 0.0]` (local +Z -> world -X) anchored at the rear pelvis "
+                        f"(around x={torso_min_x:.2f}m) so the tail extends cleanly behind the torso into negative X."
+                    ),
+                })
+
+        if _WING_NAME_RE.search(nm) and prim in ("loft", "capsule", "cone", "lathe"):
+            max_lat_y = max(abs(blo[1]), abs(bhi[1]))
+            if span_z > 1.75 * max(span_y, 0.06) and max_lat_y <= torso_max_y + 0.25:
+                findings.append({
+                    "code": "WING_VERTICAL_STICKS",
+                    "severity": "major",
+                    "part": nm,
+                    "issue": (
+                        f"Wing part '{nm}' points vertically (span_z={span_z:.2f}m vs span_y={span_y:.2f}m, rot={rot}) "
+                        "instead of sweeping outward laterally along +Y."
+                    ),
+                    "fix_hint": (
+                        f"Set '{nm}' `rot` to `[-90.0, 0.0, -15.0]` (local +Z -> world +Y left, swept slightly back) "
+                        "with `mirror_y: true` on the left (+Y) part only, and use thin `extrude_poly` for wing membranes."
+                    ),
+                })
+
+        if (
+            _TORSO_NAME_RE.search(nm)
+            and not _OUTERWEAR_NAME_RE.search(nm)
+            # A segmented ribcage/chest is torso mass but not a whole torso: judging it as one
+            # is what made LLM-authored segmented bipeds look "bloated" (see PR #31).
+            and not _SEGMENTED_TORSO_NAME_RE.search(nm)
+            and (has_head_or_neck or has_tail)
+            and len(parts) >= 6
+        ):
+            asset_cat = str((bp.get("asset") or {}).get("category") or "").strip().lower()
+            # Measure combined torso stack across pelvis/waist/abdomen/spine/ribcage/chest so
+            # anatomically segmented skeletons (e.g. pelvis + spine + ribcage) are not falsely
+            # flagged because a single upper ribcage sub-segment has shorter span_z than shoulders.
+            torso_all_boxes = [
+                b for i, (_p_t, b_list) in enumerate(boxes_by_part)
+                if i in torso_idx
+                for b in b_list
+            ]
+            if torso_all_boxes:
+                t_lo = [min(b[0][k] for b in torso_all_boxes) for k in range(3)]
+                t_hi = [max(b[1][k] for b in torso_all_boxes) for k in range(3)]
+                torso_stack_x = max(0.0, t_hi[0] - t_lo[0])
+                torso_stack_z = max(0.0, t_hi[2] - t_lo[2])
+            else:
+                torso_stack_x, torso_stack_z = span_x, span_z
+            is_upright_biped = (asset_cat == "biped") or (
+                asset_cat != "quadruped" and not has_tail and total_z > 1.15 * total_x
+            )
+            if is_upright_biped:
+                eff_torso_z = max(span_z, torso_stack_z, 0.25)
+                # Upright humanoids/orcs/mechs naturally have broad shoulders (Y) and segmented ribcages.
+                # Only flag a genuinely ball-bloated torso relative to the full torso stack height,
+                # or a torso segment deeper front-to-back (X) than it is wide across shoulders (Y).
+                if (
+                    not _OUTERWEAR_NAME_RE.search(nm)
+                    and (
+                        (span_y > 1.45 * eff_torso_z and span_x > 1.15 * eff_torso_z)
+                        or (span_x > 1.15 * max(span_y, 0.14) and span_x > 0.70 * eff_torso_z)
+                    )
+                ):
+                    findings.append({
+                        "code": "BLOATED_BLOB_TORSO",
+                        "severity": "major",
+                        "part": nm,
+                        "issue": (
+                            f"Upright torso '{nm}' is bloated like a ball (span_y={span_y:.2f}m, "
+                            f"span_x={span_x:.2f}m vs torso stack height {eff_torso_z:.2f}m)."
+                        ),
+                        "fix_hint": (
+                            f"Slim `{nm}` chest depth (`rx`) and taper waist/pelvis stations so the "
+                            "upright torso reads as athletic shoulders tapering to a narrower waist."
+                        ),
+                    })
+            else:
+                eff_torso_x = max(span_x, torso_stack_x, 0.18)
+                if span_y > 1.15 * eff_torso_x and span_y > 0.42 * total_x:
+                    findings.append({
+                        "code": "BLOATED_BLOB_TORSO",
+                        "severity": "major",
+                        "part": nm,
+                        "issue": (
+                            f"Body part '{nm}' is wider laterally (span_y={span_y:.2f}m) than combined torso length "
+                            f"({eff_torso_x:.2f}m), creating a round egg/blob silhouette."
+                        ),
+                        "fix_hint": (
+                            f"Reduce `{nm}` lateral radius (`ry`) to <= 0.42 * torso length and taper chest, waist, "
+                            "and pelvis stations so the body has a sleek articulated silhouette."
+                        ),
+                    })
+
+    # Check upright-biped torso sideways roll & arms collapsed inward into torso/thigh space
+    if (is_upright_biped or total_z > 1.15 * max(total_x, 0.20)) and leg_boxes:
+        for p, pboxes in boxes_by_part:
+            nm = str(p.get("name") or "")
+            lo, hi = pboxes[0]
+            rot_v = p.get("rot") or p.get("rot_deg") or [0.0, 0.0, 0.0]
+            if isinstance(rot_v, (list, tuple)) and len(rot_v) == 3:
+                try:
+                    rx, _ry, rz = float(rot_v[0]), float(rot_v[1]), float(rot_v[2])
+                except (TypeError, ValueError):
+                    rx, rz = 0.0, 0.0
+                if not p.get("mirror_y") and re.search(r"(?:torso|ribcage|chest|pelvis|abdomen|spine)", nm, re.I):
+                    if abs(rx) > 25.0 or abs(rz) > 30.0:
+                        findings.append({
+                            "code": "TORSO_SIDEWAYS_TILT",
+                            "severity": "major",
+                            "part": nm,
+                            "issue": (
+                                f"Midline torso part '{nm}' is tilted/twisted sideways (rot=[{rx:.1f}, {_ry:.1f}, {rz:.1f}] deg), "
+                                "breaking bilateral humanoid symmetry."
+                            ),
+                            "fix_hint": (
+                                f"Keep midline `{nm}` roll X=0 and yaw Z=0 (`rot: [0, 10..20, 0]` for forward hunch only)."
+                            ),
+                        })
+        if torso_boxes:
+            torso_half_y = max(0.10, max(abs(b[0][1]) for b in torso_boxes + [([0, 0, 0], [0, 0, 0])]) if False else max(max(abs(b[0][1]), abs(b[1][1])) for b in torso_boxes))
+            for p, pboxes in boxes_by_part:
+                nm = str(p.get("name") or "")
+                if re.search(r"(?:humerus|upper_?arm|forearm|bicep|tricep|bracer)", nm, re.I) and p.get("mirror_y"):
+                    lo, hi = pboxes[0]
+                    arm_center_y = 0.5 * (lo[1] + hi[1])
+                    arm_min_y = 0.08 if total_z < 0.90 else max(0.18, torso_half_y * 0.65)
+                    if arm_center_y < arm_min_y:
+                        findings.append({
+                            "code": "ARM_COLLAPSED_INWARD",
+                            "severity": "major",
+                            "part": nm,
+                            "issue": (
+                                f"Paired arm part '{nm}' sits too close to midline (center Y={arm_center_y:.2f}m vs torso half-width {torso_half_y:.2f}m), "
+                                "collapsing into the torso/leg space."
+                            ),
+                            "fix_hint": (
+                                f"Shift `{nm}` outward along +Y so its center Y >= {torso_half_y + 0.08:.2f}m outside the shoulder/ribcage."
+                            ),
+                        })
+                if re.search(r"(?:femur|thigh|shin|calf|lower_?leg|upper_?leg|tibia)", nm, re.I) and p.get("mirror_y"):
+                    lo, hi = pboxes[0]
+                    leg_center_y = 0.5 * (lo[1] + hi[1])
+                    if abs(leg_center_y) < 0.055:
+                        findings.append({
+                            "code": "LEG_COLLAPSED_INWARD",
+                            "severity": "major",
+                            "part": nm,
+                            "issue": (
+                                f"Paired leg part '{nm}' sits on the Y=0 midline (center Y={leg_center_y:.2f}m), "
+                                "collapsing left and right legs together into one fused pillar."
+                            ),
+                            "fix_hint": (
+                                f"Separate `{nm}` laterally along +Y so its center Y >= {max(0.11, torso_half_y * 0.42):.2f}m "
+                                "for two distinct left/right hips."
+                            ),
+                        })
+                asset_name_chk = str((bp.get("asset") or {}).get("name") or "")
+                if (
+                    not _is_vehicle_subject(asset_name_chk, asset_cat_top)
+                    and not p.get("mirror_y")
+                    and not re.search(r"_(?:L|R)$", nm, re.I)
+                    and re.search(
+                        r"(?:^|_)(?:boots|feet|shins|calves|thighs|lower_?legs|upper_?legs|legs|arms|upper_?arms|forearms|hands)(?:_|$|\d)",
+                        nm, re.I,
+                    )
+                ):
+                    has_lr_sibling = any(
+                        str(op.get("name") or "").lower().startswith(nm.lower() + "_")
+                        and re.search(r"_(?:L|R)$", str(op.get("name") or ""), re.I)
+                        for op, _ in boxes_by_part
+                    )
+                    lo, hi = pboxes[0]
+                    limb_cy = 0.5 * (lo[1] + hi[1])
+                    if not has_lr_sibling and abs(limb_cy) < 0.055:
+                        is_arm_limb = bool(re.search(r"(?:arm|hand)", nm, re.I))
+                        tgt_y = (
+                            max(0.20, torso_half_y * 0.68 + 0.08)
+                            if is_arm_limb
+                            else max(0.10, min(0.18, torso_half_y * 0.60))
+                        )
+                        findings.append({
+                            "code": "BIPED_UNMIRRORED_LIMB",
+                            "severity": "major",
+                            "part": nm,
+                            "issue": (
+                                f"Plural biped limb '{nm}' is unmirrored on the Y=0 midline (center Y={limb_cy:.2f}m), "
+                                "collapsing paired left/right limbs into a single monopod/central pillar."
+                            ),
+                            "fix_hint": (
+                                f"Set `{nm}` `mirror_y: true`, shift `at[1]` to ~{tgt_y:.2f}m, and narrow its lateral "
+                                "width (`ry`/`size[1]`) so distinct left and right limbs appear."
+                            ),
+                        })
+                if re.search(r"(?:humerus|upper_?arm)", nm, re.I) and (pboxes[0][1][2] - pboxes[0][0][2]) > 0.16:
+                    lo, hi = pboxes[0]
+                    if hi[2] > torso_max_z + 0.12 and lo[2] > torso_min_z:
+                        findings.append({
+                            "code": "ARM_ABOVE_SHOULDER",
+                            "severity": "major",
+                            "part": nm,
+                            "issue": (
+                                f"Upper arm '{nm}' extends high above the shoulder line (top Z={hi[2]:.2f}m vs torso top Z={torso_max_z:.2f}m), "
+                                "typically from centering a capsule at the shoulder socket instead of the arm midpoint."
+                            ),
+                            "fix_hint": (
+                                f"Lower `{nm}` along Z by {torso_max_z - hi[2] + 0.02:+.2f}m so its top aligns at the shoulder socket and hangs downward."
+                            ),
+                        })
+                if re.search(r"(?:forearm|lower_?arm|wrist|hand)", nm, re.I):
+                    lo, hi = pboxes[0]
+                    if hi[2] > torso_max_z + 0.20:
+                        findings.append({
+                            "code": "BIPED_LIMB_CHAIN_INVERTED",
+                            "severity": "major",
+                            "part": nm,
+                            "issue": (
+                                f"Distal arm/hand part '{nm}' floats above the torso shoulder line (Z={lo[2]:.2f}..{hi[2]:.2f}m vs "
+                                f"torso top Z={torso_max_z:.2f}m)."
+                            ),
+                            "fix_hint": (
+                                f"Lower `{nm}` into natural elbow/wrist range below shoulder Z={torso_max_z:.2f}m."
+                            ),
+                        })
+
+        if is_upright_biped and torso_boxes:
+            thigh_boxes = [(p, b[0]) for p, b in boxes_by_part if re.search(r"(?:^|_)(?:thigh|femur|upper_?leg)(?:_|$)", str(p.get("name") or ""), re.I)]
+            shin_boxes = [(p, b[0]) for p, b in boxes_by_part if re.search(r"(?:^|_)(?:shin|calf|tibia|lower_?leg)(?:_|$)", str(p.get("name") or ""), re.I)]
+            if thigh_boxes and shin_boxes:
+                tp, tb = thigh_boxes[0]
+                sp_p, sb = shin_boxes[0]
+                t_cz = 0.5 * (tb[0][2] + tb[1][2])
+                s_cz = 0.5 * (sb[0][2] + sb[1][2])
+                if t_cz < s_cz - 0.04:
+                    findings.append({
+                        "code": "BIPED_LIMB_CHAIN_INVERTED",
+                        "severity": "major",
+                        "part": str(tp.get("name") or "thigh_L"),
+                        "issue": (
+                            f"Upper leg '{tp.get('name')}' (center Z={t_cz:.2f}m) sits BELOW lower leg '{sp_p.get('name')}' (center Z={s_cz:.2f}m)."
+                        ),
+                        "fix_hint": (
+                            f"Stack `{sp_p.get('name')}` at lower shin height above foot and raise `{tp.get('name')}` cleanly above `{sp_p.get('name')}` into hip."
+                        ),
+                    })
+        if is_upright_biped and torso_boxes and not has_head_or_neck and len(parts) >= 5:
+            findings.append({
+                "code": "MISSING_HEAD",
+                "severity": "major",
+                "part": "head",
+                "issue": (
+                    f"Upright humanoid skeleton has torso and limbs ({len(parts)} parts) but no `head` or `neck` part "
+                    "(decapitated silhouette)."
+                ),
+                "fix_hint": (
+                    f"Add an upright `neck` and sculpted `head` (`at: [0.0, 0.0, {torso_max_z + 0.14:.2f}]`) overlapping cleanly "
+                    f"into the top of `torso` (`torso_max_z={torso_max_z:.2f}m`), plus signature headwear above `head` if specified."
+                ),
+            })
+        # Check eyes/facial features accidentally buried behind the head's center plane (negative X)
+        _prop_excl = re.compile(
+            r"(?:^|_)(?:broom|staff|wand|sword|axe|spear|bow|arrow|hammer|mace|shield|lantern|torch|cane|club|scythe|pickaxe|dovetail|ponytail|pigtail|braid)(?:_|$|\d)",
+            re.I,
+        )
+        head_refs = [
+            pboxes[0]
+            for p, pboxes in boxes_by_part
+            if re.search(r"(?:^|_)head(?:_|$|\d)", str(p.get("name") or ""), re.I)
+            and not _prop_excl.search(str(p.get("name") or ""))
+        ]
+        if head_refs:
+            hlo, hhi = head_refs[0]
+            head_cx = 0.5 * (hlo[0] + hhi[0])
+            head_cy = 0.5 * (hlo[1] + hhi[1])
+            head_cz = 0.5 * (hlo[2] + hhi[2])
+            head_hx = max(0.04, 0.5 * (hhi[0] - hlo[0]))
+            head_hy = max(0.04, 0.5 * (hhi[1] - hlo[1]))
+            head_hz = max(0.04, 0.5 * (hhi[2] - hlo[2]))
+            head_reach = max(head_hx, head_hy, head_hz) + 0.14
+            for p, pboxes in boxes_by_part:
+                nm = str(p.get("name") or "")
+                if not re.search(r"(?:^|_)(?:eye|eyes|eyeball|pupil|iris)(?:_|$|\d)", nm, re.I):
+                    continue
+                elo, ehi = pboxes[0]
+                eye_cx = 0.5 * (elo[0] + ehi[0])
+                eye_cy = 0.5 * (elo[1] + ehi[1])
+                eye_cz = 0.5 * (elo[2] + ehi[2])
+                dist_head = math.sqrt((eye_cx - head_cx) ** 2 + (eye_cy - head_cy) ** 2 + (eye_cz - head_cz) ** 2)
+                if dist_head > head_reach:
+                    target_x = head_cx + head_hx * 0.88
+                    findings.append({
+                        "code": "HEAD_FEATURE_MISPLACED",
+                        "severity": "major",
+                        "part": nm,
+                        "issue": (
+                            f"Facial feature '{nm}' is misplaced far away from `head` ({dist_head:.2f}m from head center, "
+                            f"center=[{eye_cx:+.2f}, {eye_cy:+.2f}, {eye_cz:+.2f}])."
+                        ),
+                        "fix_hint": (
+                            f"Anchor `{nm}` onto the +X front face of `head` (around X={target_x:+.3f}m, Z={head_cz + head_hz * 0.12:+.3f}m) "
+                            "instead of floating or welding onto limbs."
+                        ),
+                    })
+                elif hlo[2] - 0.05 <= eye_cz <= hhi[2] + 0.05 and eye_cx < head_cx - 0.01:
+                    target_x = head_cx + head_hx * 0.88
+                    findings.append({
+                        "code": "HEAD_FEATURE_BURIED",
+                        "severity": "major",
+                        "part": nm,
+                        "issue": (
+                            f"Facial feature '{nm}' is buried behind the head center (center X={eye_cx:+.3f}m vs "
+                            f"head center X={head_cx:+.3f}m, facing +X)."
+                        ),
+                        "fix_hint": (
+                            f"Move `{nm}` forward onto the +X front face of `head` (around X={target_x:+.3f}m) "
+                            "so it stays visible from front and three-quarter views."
+                        ),
+                    })
+        for p, pboxes in boxes_by_part:
+            nm = str(p.get("name") or "")
+            prim = str(p.get("primitive") or "")
+            if (
+                prim == "capsule"
+                and str(p.get("axis") or "z").lower() == "y"
+                and not p.get("mirror_y")
+                and re.search(r"(?:^|_)(?:broom_?handle|broomstick|broom|staff|spear|lance|wand|pole)(?:_|$|\d)", nm, re.I)
+            ):
+                rot_v = _as_vec3(p.get("rot"), (0.0, 0.0, 0.0))
+                blo, bhi = pboxes[0]
+                sx, sy, sz = bhi[0] - blo[0], bhi[1] - blo[1], bhi[2] - blo[2]
+                if abs(rot_v[1]) >= 45.0 and sy > 1.5 * max(sx, sz, 0.05):
+                    findings.append({
+                        "code": "SIDEWAYS_SHAFT_ORIENTATION",
+                        "severity": "major",
+                        "part": nm,
+                        "issue": (
+                            f"Shaft '{nm}' uses `capsule(axis='y', rot={rot_v})`, leaving it oriented sideways along Y "
+                            f"(span_y={sy:.2f}m vs span_x={sx:.2f}m) instead of fore-and-aft along X."
+                        ),
+                        "fix_hint": (
+                            f"Set `{nm}` `axis: 'z'` with `rot: [0.0, 90.0, 0.0]` so the shaft extends cleanly fore-and-aft along X."
+                        ),
+                    })
+
+    if torso_boxes and leg_boxes and total_z >= 0.25:
+        leg_min_z = min(b[0][2] for b in leg_boxes)
+        leg_max_z = max(b[1][2] for b in leg_boxes)
+        leg_span_z = max(0.05, leg_max_z - leg_min_z)
+        exposed_below_torso = max(0.0, torso_min_z - leg_min_z)
+        clearance_ratio = exposed_below_torso / total_z
+        exposed_leg_frac = exposed_below_torso / leg_span_z
+        if clearance_ratio < 0.11 and exposed_leg_frac < 0.25 and (torso_max_z - torso_min_z) > 0.40 * total_z:
+            findings.append({
+                "code": "BURIED_LEGS",
+                "severity": "major",
+                "part": "legs",
+                "issue": (
+                    f"Legs are almost completely buried inside the torso (torso bottom Z={torso_min_z:.2f}m "
+                    f"vs leg bottom Z={leg_min_z:.2f}m, total height={total_z:.2f}m; only {exposed_below_torso:.2f}m visible below belly)."
+                ),
+                "fix_hint": (
+                    f"Raise torso/body parts so torso bottom Z >= {0.28 * total_z:.2f}m, and span articulated upper + lower legs "
+                    "cleanly from Z=0.0 up into the hip/shoulder sockets."
+                ),
+            })
+
+    if len(boxes_by_part) >= 3:
+        # Mirror the critic's connected-component test instead of a pairwise "distance to the
+        # nearest part" test. A pairwise test hides a whole detached cluster: every member of
+        # that cluster is closest to its own neighbour, so none of them looks detached - yet
+        # the critic rejects all of them because the cluster is not welded to the main body.
+        for grp in blueprint_detached_groups(bp):
+            names = ", ".join(grp["names"])
+            findings.append({
+                "code": "DETACHED_PRIMARY_PART",
+                "severity": "major",
+                "part": grp["anchor_name"],
+                "issue": (
+                    f"Part '{grp['anchor_name']}' floats {grp['gap']:.3f}m away from nearest body part "
+                    f"'{grp['nearest']}' (detached group of {len(grp['members'])}: {names})."
+                ),
+                "fix_hint": (
+                    f"Translate the whole detached group ({names}) by [{grp['delta'][0]:+.3f}, "
+                    f"{grp['delta'][1]:+.3f}, {grp['delta'][2]:+.3f}]m so the group welds into "
+                    f"'{grp['nearest']}' (overlap >= 0.02m)."
+                ),
+            })
+
+    # Cross-asset loft double-offset, inverted vertical limb loft, midline symmetry,
+    # standing quadruped belly clearance / paw grounding / leg stacking, and protruding secondary props.
+    asset_name_str = str((bp.get("asset") or {}).get("name") or "")
+    is_low_slung = bool(re.search(
+        r"(?:mouse|mice|rat|hamster|dachshund|corgi|turtle|tortoise|crocodile|alligator|lizard|gecko|frog|toad|"
+        r"crab|spider|insect|bug|caterpillar|snake|worm|seal|walrus|otter|ferret|badger|hedgehog|beaver|platypus|slug|snail)",
+        asset_name_str, re.I,
+    ))
+    is_quadruped_body = (not is_upright_biped) and (not is_low_slung) and bool(leg_boxes) and bool(torso_boxes)
+
+    # 1) Loft local-zero double-offset & inverted vertical limb loft checks
+    for p, pboxes in boxes_by_part:
+        nm = str(p.get("name") or "")
+        prim = str(p.get("primitive") or "").lower()
+        at = p.get("at") or [0.0, 0.0, 0.0]
+        rot = p.get("rot") or [0.0, 0.0, 0.0]
+        try:
+            ax0, ay0, az0 = float(at[0]), float(at[1]), float(at[2])
+            rx, ry, rz = float(rot[0]), float(rot[1]), float(rot[2])
+        except (TypeError, ValueError, IndexError):
+            ax0 = ay0 = az0 = rx = ry = rz = 0.0
+        if prim == "loft" and isinstance(p.get("stations"), list) and len(p["stations"]) >= 2:
+            zs = [float(st.get("z", 0.0)) for st in p["stations"] if isinstance(st, dict)]
+            if zs:
+                z_lo, z_hi = min(zs), max(zs)
+                ux, uy, uz = _rot_xyz(0.0, 0.0, 1.0, rx, ry, rz)
+                at_along_z = ax0 * ux + ay0 * uy + az0 * uz
+                if (z_lo > 0.15 or z_hi < -0.15) and abs(at_along_z) > 0.12:
+                    findings.append({
+                        "code": "LOFT_STATION_DOUBLE_OFFSET",
+                        "severity": "major",
+                        "part": nm,
+                        "issue": (
+                            f"Loft part '{nm}' double-offsets its position: stations.z spans [{z_lo:.2f}, {z_hi:.2f}]m "
+                            f"while `at=[{ax0:.2f}, {ay0:.2f}, {az0:.2f}]` also shifts {at_along_z:+.2f}m along its local Z axis, "
+                            "launching the mesh far away from its intended anchor."
+                        ),
+                        "fix_hint": (
+                            f"Re-zero `{nm}` stations.z to LOCAL coordinates starting at 0.0 (subtract {z_lo:.2f} from every station z) "
+                            "and place `at` at the exact world start anchor of the part."
+                        ),
+                    })
+                if re.search(r"(?:thigh|shank|shin|forearm|upper_?arm|scapula|humerus|femur|calf|leg)", nm, re.I):
+                    is_seated_or_reaching = (is_upright_biped and (total_z < 0.95 or bool(re.search(r"forearm|upper_?arm|humerus", nm, re.I))))
+                    bad_dir = (uz < -0.75) if is_seated_or_reaching else (uz < -0.75 or abs(uz) < 0.45)
+                    if bad_dir and z_hi > 0.05 and "wing" not in nm.lower():
+                        findings.append({
+                            "code": "INVERTED_VERTICAL_LIMB_LOFT",
+                            "severity": "major",
+                            "part": nm,
+                            "issue": (
+                                f"Vertical limb loft '{nm}' uses non-upright rotation rot=[{rx:.0f}, {ry:.0f}, {rz:.0f}] "
+                                f"with stations.z ([{z_lo:.2f}..{z_hi:.2f}]), flipping or laying the leg horizontally instead of upright."
+                            ),
+                            "fix_hint": (
+                                f"Set `{nm}` rot to upright `[0, 0, 0]` (or slight pitch +/-15 deg), start stations.z locally at 0.0 (bottom) "
+                                "up to segment length (top), and set `at[2]` to the bottom joint Z."
+                            ),
+                        })
+
+        if "wing" in nm.lower() and ("membrane" in nm.lower() or "web" in nm.lower() or prim == "extrude_poly"):
+            mat_key = str(p.get("material") or "")
+            mat_def = (bp.get("materials") or {}).get(mat_key) if isinstance(bp.get("materials"), dict) else None
+            if isinstance(mat_def, dict) and str(mat_def.get("preset") or "") == "woven_cloth":
+                findings.append({
+                    "code": "WOVEN_CLOTH_WING_MEMBRANE",
+                    "severity": "major",
+                    "part": nm,
+                    "issue": f"Wing membrane '{nm}' uses `woven_cloth` preset (produces gingham/plaid fabric instead of organic wing skin).",
+                    "fix_hint": f"Switch `{nm}` material to `stitched_leather` or `scales_chitin` preset.",
+                })
+
+        # 2) Midline bilateral symmetry check for unpaired central parts
+        # Exclude held props/weapons (`broom_head`, `spear_head`, etc.) and require word/underscore
+        # boundaries so compound words (`spearhead`, `dovetail`, `ponytail`) never false-positive.
+        if (
+            not p.get("mirror_y")
+            and not re.search(
+                r"(?:^|_)(?:broom|staff|wand|sword|axe|spear|bow|arrow|hammer|mace|shield|lantern|torch|cane|club|scythe|pickaxe|dovetail|ponytail|pigtail|braid)(?:_|$|\d)",
+                nm, re.I,
+            )
+            and re.search(
+                r"(?:^|_)(?:nose(?:_?pad)?|muzzle|snout|head|skull|neck|torso|ribcage|chest|pelvis|spine|tail|jaw|mouth|tongue|chest_fluff)(?:_|$|\d)",
+                nm, re.I,
+            )
+        ):
+            lo, hi = pboxes[0]
+            cy = 0.5 * (lo[1] + hi[1])
+            if abs(cy) > 0.025:
+                findings.append({
+                    "code": "MIDLINE_PART_OFF_CENTER",
+                    "severity": "major",
+                    "part": nm,
+                    "issue": (
+                        f"Unpaired midline part '{nm}' is shifted off-center laterally (center Y={cy:+.3f}m instead of 0.0)."
+                    ),
+                    "fix_hint": f"Set `{nm}` `at[1] = 0.0` so it aligns cleanly on the central sagittal plane.",
+                })
+
+    # 3) Standing quadruped leg proportions, paw grounding, and non-telescoped upper/lower legs
+    if is_quadruped_body and total_z >= 0.25:
+        q_leg_boxes = list(leg_boxes)
+        for p, pboxes in boxes_by_part:
+            nm = str(p.get("name") or "")
+            if re.search(r"(?:forearm|upper_?arm|humerus|scapula)", nm, re.I):
+                q_leg_boxes.extend(pboxes)
+        q_leg_min_z = min(b[0][2] for b in q_leg_boxes)
+        q_torso_min_z = min(b[0][2] for b in torso_boxes)
+        q_torso_max_z = max(b[1][2] for b in torso_boxes)
+        clearance = max(0.0, q_torso_min_z - q_leg_min_z)
+        torso_top = max(0.20, q_torso_max_z - q_leg_min_z)
+        if clearance < 0.24 * torso_top:
+            target_belly = round(max(0.22, 0.36 * torso_top), 2)
+            findings.append({
+                "code": "STUBBY_QUADRUPED_LEGS",
+                "severity": "major",
+                "part": "legs",
+                "issue": (
+                    f"Quadruped legs are too short/stubby like a mouse or wheel (belly bottom Z={q_torso_min_z:.2f}m vs "
+                    f"torso top Z={q_torso_max_z:.2f}m -> only {clearance:.2f}m clearance below belly)."
+                ),
+                "fix_hint": (
+                    f"Raise torso/neck/head so belly bottom Z >= {target_belly:.2f}m (35-45% of shoulder height) and build "
+                    "distinct stacked upper legs + lower shins + compact grounded paws at Z=0.0."
+                ),
+            })
+
+        upper_leg_cz: list[tuple[str, float]] = []
+        lower_leg_cz: list[tuple[str, float]] = []
+        for p, pboxes in boxes_by_part:
+            nm = str(p.get("name") or "")
+            lo, hi = pboxes[0]
+            cz = 0.5 * (lo[2] + hi[2])
+            if re.search(r"(?:paw|hoof|foot)", nm, re.I):
+                if lo[2] > 0.055:
+                    # Check if another leg capsule/loft protrudes below the paw (which makes auto-reground lift the paw!)
+                    protruders: list[str] = []
+                    for op, opboxes in boxes_by_part:
+                        onm = str(op.get("name") or "")
+                        if onm == nm or re.search(r"(?:paw|hoof|foot)", onm, re.I):
+                            continue
+                        if opboxes[0][0][2] < lo[2] - 0.015:
+                            protruders.append(f"'{onm}' (bottom Z={opboxes[0][0][2]:.3f}m)")
+                    if protruders:
+                        fix_txt = (
+                            f"Part(s) {', '.join(protruders[:3])} extend BELOW `{nm}`, causing auto-grounding to lift `{nm}` off the floor! "
+                            f"Remember `capsule` is CENTERED at `at[2]` (bottom = at[2] - len/2 - r). "
+                            f"Raise those leg segments by +{lo[2] + 0.02:.3f}m (or use `joints` + `from_joint -> to_joint`!) so `{nm}` is the lowest part resting at Z=0.0."
+                        )
+                    else:
+                        fix_txt = (
+                            f"Seat `{nm}` cleanly on the ground at Z=0.0 (`at[2] = height/2`, compact size ~0.09x0.07x0.04m) below the ankle."
+                        )
+                    findings.append({
+                        "code": "MISPLACED_PAW",
+                        "severity": "major",
+                        "part": nm,
+                        "issue": (
+                            f"Paw/foot '{nm}' sits floating at mid-leg (bottom Z={lo[2]:.3f}m, top Z={hi[2]:.3f}m) instead of resting on the ground Z=0.0."
+                        ),
+                        "fix_hint": fix_txt,
+                    })
+            elif re.search(r"(?:upper_?arm|thigh|humerus|femur)", nm, re.I):
+                upper_leg_cz.append((nm, cz))
+            elif re.search(r"(?:forearm|shank|shin|calf|lower_?leg)", nm, re.I):
+                lower_leg_cz.append((nm, cz))
+        if upper_leg_cz and lower_leg_cz:
+            avg_up = sum(c for _, c in upper_leg_cz) / len(upper_leg_cz)
+            avg_lo = sum(c for _, c in lower_leg_cz) / len(lower_leg_cz)
+            if avg_up <= avg_lo + 0.04:
+                findings.append({
+                    "code": "TELESCOPED_LEG_SEGMENTS",
+                    "severity": "major",
+                    "part": upper_leg_cz[0][0],
+                    "issue": (
+                        f"Upper leg segments (avg Z={avg_up:.2f}m) are telescoped/crushed into lower leg segments "
+                        f"(avg Z={avg_lo:.2f}m) instead of stacking vertically."
+                    ),
+                    "fix_hint": (
+                        "Stack legs cleanly from floor up using upright `rot: [0,0,0]` (NEVER `[0,180,0]`): "
+                        "paw at Z=0.00..0.05m -> lower shin/forearm at Z=0.04..0.24m -> upper thigh/arm at Z=0.22..0.44m -> shoulder/hip."
+                    ),
+                })
+
+    # 4) Protruding secondary/fluff parts floating forward past the head/muzzle
+    head_front_x = None
+    for p, pboxes in boxes_by_part:
+        nm = str(p.get("name") or "")
+        if re.search(r"(?:head|skull|muzzle|snout|nose|beak)", nm, re.I):
+            mx = max(b[1][0] for b in pboxes)
+            head_front_x = mx if head_front_x is None else max(head_front_x, mx)
+    if head_front_x is not None:
+        for p, pboxes in boxes_by_part:
+            nm = str(p.get("name") or "")
+            if re.search(r"(?:fluff|chest|collar|mane|fur|bib|scarf|neck_?fur|armor|plate)", nm, re.I):
+                pmx = max(b[1][0] for b in pboxes)
+                if pmx > head_front_x + 0.04:
+                    findings.append({
+                        "code": "PROTRUDING_SECONDARY_BEFORE_FACE",
+                        "severity": "major",
+                        "part": nm,
+                        "issue": (
+                            f"Secondary part '{nm}' protrudes forward past the face/muzzle (max X={pmx:.2f}m vs face front X={head_front_x:.2f}m), "
+                            "creating floating debris in front of the head."
+                        ),
+                        "fix_hint": (
+                            f"Reposition `{nm}` onto the front chest/neck behind the head (X <= {head_front_x - 0.15:.2f}m) "
+                            "with local `stations.z` starting at 0.0."
+                        ),
+                    })
+
+    # 5) Vehicle silhouette & geometry rules (round properly oriented wheels, chassis ground clearance, +X front)
+    is_vehicle_asset = _is_vehicle_subject(asset_name_str, asset_cat_top)
+    if is_vehicle_asset:
+        wheel_items: list[tuple[dict[str, Any], list[tuple[list[float], list[float]]]]] = []
+        veh_body_items: list[tuple[dict[str, Any], list[tuple[list[float], list[float]]]]] = []
+        front_cxs: list[float] = []
+        rear_cxs: list[float] = []
+        for p, pboxes in boxes_by_part:
+            nm = str(p.get("name") or "part")
+            prim_raw = str(p.get("primitive") or "").strip().lower()
+            prim = _PRIMITIVE_ALIASES.get(prim_raw, prim_raw)
+            lo, hi = pboxes[0]
+            sx, sy, sz = hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]
+            cx_p = 0.5 * (lo[0] + hi[0])
+            if _WHEEL_NAME_RE.search(nm):
+                wheel_items.append((p, pboxes))
+                if prim == "beveled_box":
+                    findings.append({
+                        "code": "VEHICLE_BOX_WHEELS",
+                        "severity": "major",
+                        "part": nm,
+                        "issue": (
+                            f"Vehicle wheel '{nm}' uses rectangular `beveled_box` ({sx:.2f}x{sy:.2f}x{sz:.2f}m) "
+                            "instead of a round cylindrical wheel."
+                        ),
+                        "fix_hint": (
+                            f"Replace `{nm}` with round `lathe` (`rot: [-90.0, 0.0, 0.0]`, symmetric tire profile Z) "
+                            "or `capsule(axis='y', rot=[0.0, 0.0, 0.0])` with `mirror_y: true` on the +Y left side ONLY."
+                        ),
+                    })
+                elif prim in ("lathe", "capsule", "torus"):
+                    if sy > 1.25 * max(sx, sz, 0.05) or sx < 0.72 * sz:
+                        findings.append({
+                            "code": "VEHICLE_WHEEL_ORIENTATION",
+                            "severity": "major",
+                            "part": nm,
+                            "issue": (
+                                f"Vehicle wheel '{nm}' is rotated sideways (span X={sx:.2f}m, Y={sy:.2f}m, Z={sz:.2f}m) "
+                                "instead of rolling along X with its axle along Y."
+                            ),
+                            "fix_hint": (
+                                f"Align `{nm}` axle along Y using `lathe` with `rot: [-90.0, 0.0, 0.0]` "
+                                "or `capsule` with `axis: 'y', rot: [0.0, 0.0, 0.0]`."
+                            ),
+                        })
+            elif _VEH_BODY_NAME_RE.search(nm):
+                veh_body_items.append((p, pboxes))
+            if _VEH_FRONT_NAME_RE.search(nm) and not _VEH_REAR_NAME_RE.search(nm) and not _WHEEL_NAME_RE.search(nm):
+                front_cxs.append(cx_p)
+            if _VEH_REAR_NAME_RE.search(nm) and not _VEH_FRONT_NAME_RE.search(nm) and not _WHEEL_NAME_RE.search(nm):
+                rear_cxs.append(cx_p)
+
+        if wheel_items and veh_body_items:
+            wheel_min_z = min(b[0][2] for _p, pbs in wheel_items for b in pbs)
+            wheel_max_z = max(b[1][2] for _p, pbs in wheel_items for b in pbs)
+            wheel_h = max(0.12, wheel_max_z - wheel_min_z)
+            low_bodies = [(p, min(b[0][2] for b in pbs), max(b[1][2] for b in pbs)) for p, pbs in veh_body_items]
+            lowest_part, body_min_z, _ = min(low_bodies, key=lambda kv: kv[1])
+            clearance = body_min_z - wheel_min_z
+            is_sport = _is_sports_car_subject(str((bp.get("asset") or {}).get("name") or ""), "")
+            min_required = (
+                min(0.055, max(0.03, 0.14 * wheel_h))
+                if is_sport
+                else min(max(0.20, 0.45 * wheel_h), max(0.14, wheel_max_z - 0.06))
+            )
+            chassis_items = [
+                (p, lo_z, hi_z) for p, lo_z, hi_z in low_bodies
+                if re.search(r"(?:chassis|frame|undercarriage|subframe)", str(p.get("name") or ""), re.I)
+            ]
+            cabin_items = [
+                (p, lo_z, hi_z) for p, lo_z, hi_z in low_bodies
+                if re.search(r"(?:body|shell|cabin|cab|hull|coach|carriage)", str(p.get("name") or ""), re.I)
+            ]
+            hidden_chassis = False
+            if (not is_sport) and chassis_items and cabin_items:
+                ch_lo = min(x[1] for x in chassis_items)
+                ch_hi = max(x[2] for x in chassis_items)
+                cab_part, cab_lo, cab_hi = min(cabin_items, key=lambda kv: kv[1])
+                if cab_hi > wheel_max_z + 0.15 and cab_lo <= ch_lo + 0.03 and cab_lo < min(wheel_max_z - 0.06, ch_hi - 0.04):
+                    hidden_chassis = True
+            if clearance < min_required or hidden_chassis:
+                bad_part = min(cabin_items, key=lambda kv: kv[1])[0] if hidden_chassis else lowest_part
+                bad_lo = min(cabin_items, key=lambda kv: kv[1])[1] if hidden_chassis else body_min_z
+                target_z = round(0.08 if is_sport else min(max(0.22, 0.56 * wheel_h), max(0.15, wheel_max_z - 0.06)), 2)
+                findings.append({
+                    "code": "VEHICLE_GROUND_SCRAPE",
+                    "severity": "major",
+                    "part": str(bad_part.get("name") or "chassis_frame"),
+                    "issue": (
+                        f"Vehicle chassis/body '{bad_part.get('name')}' scrapes low or swallows undercarriage "
+                        f"(bottom Z={bad_lo:.2f}m vs wheel bottom Z={wheel_min_z:.2f}m -> {bad_lo - wheel_min_z:.2f}m clearance), "
+                        "hiding undercarriage and axle clearance."
+                    ),
+                    "fix_hint": (
+                        f"Raise `{bad_part.get('name')}` bottom to Z >= {target_z:.2f}m while keeping axles/chassis visible below and >= 0.04m "
+                        "overlap into upper wheels/axles."
+                    ),
+                })
+
+            if total_z >= 1.2:
+                body_top_z = max(hi_z for _p, _lo_z, hi_z in low_bodies)
+                for p, pboxes in boxes_by_part:
+                    nm = str(p.get("name") or "part")
+                    if (
+                        re.search(r"(?:^|_)(?:front_?bumper|rear_?bumper|bumper|grille|hood|headlight|headlamp|taillight|taillamp)", nm, re.I)
+                        and not re.search(r"(?:roof|beacon|lightbar|marker|clearance|exhaust)", nm, re.I)
+                    ):
+                        cz_p = 0.5 * (pboxes[0][0][2] + pboxes[0][1][2])
+                        if cz_p > all_lo[2] + 0.62 * total_z and pboxes[0][0][2] > body_top_z - 0.35:
+                            findings.append({
+                                "code": "VEHICLE_BUMPER_ELEVATED",
+                                "severity": "major",
+                                "part": nm,
+                                "issue": (
+                                    f"Vehicle lower-front/rear part '{nm}' is placed on top of the roof (center Z={cz_p:.2f}m vs total height {total_z:.2f}m) "
+                                    "instead of at bumper/hood chassis height."
+                                ),
+                                "fix_hint": (
+                                    f"Lower `{nm}` down to the front/rear chassis & lower-body tier (Z ~ {wheel_min_z + 0.45 * wheel_h:.2f}..{wheel_max_z + 0.35:.2f}m) while overlapping the body."
+                                ),
+                            })
+
+        if front_cxs:
+            mid_x = 0.5 * (all_lo[0] + all_hi[0])
+            avg_front_x = sum(front_cxs) / len(front_cxs)
+            avg_rear_x = (sum(rear_cxs) / len(rear_cxs)) if rear_cxs else mid_x
+            if avg_front_x < mid_x - 0.08 * total_x or (rear_cxs and avg_front_x < avg_rear_x - 0.10 * total_x):
+                findings.append({
+                    "code": "VEHICLE_FACING_BACKWARDS",
+                    "severity": "major",
+                    "part": "front",
+                    "issue": (
+                        f"Vehicle is built backwards (front features at avg X={avg_front_x:.2f}m vs rear X={avg_rear_x:.2f}m, "
+                        f"mid X={mid_x:.2f}m): AgentRig `+X` is forward and `front.png` camera faces `+X`."
+                    ),
+                    "fix_hint": (
+                        "Flip X coordinates around center and center the vehicle at X=0.0 so the front face, "
+                        "windshield, grille, and front bumper sit on `+X` and rear parts sit on `-X`."
+                    ),
+                })
+
+        is_backwards = any(f.get("code") == "VEHICLE_FACING_BACKWARDS" for f in findings)
+        if not is_backwards:
+            cab_parts = [
+                (p, pboxes[0])
+                for p, pboxes in veh_body_items
+                if re.search(r"(?:body|shell|cabin|cab|hull|coach|carriage|fuselage)", str(p.get("name") or ""), re.I)
+                and not re.search(r"(?:chassis|frame|undercarriage|subframe)", str(p.get("name") or ""), re.I)
+            ]
+            hood_parts = [
+                (p, pboxes[0])
+                for p, pboxes in boxes_by_part
+                if re.search(r"(?:^|_)(?:hood|bonnet|nose|engine_hood)(?:_|$|\d)", str(p.get("name") or ""), re.I)
+                and not re.search(r"(?:bumper|grille|ornament|scoop|mirror|light|lamp)", str(p.get("name") or ""), re.I)
+            ]
+            chassis_parts = [
+                (p, pboxes[0])
+                for p, pboxes in veh_body_items
+                if re.search(r"(?:chassis|frame|undercarriage|subframe)", str(p.get("name") or ""), re.I)
+            ]
+            bumper_boxes = [
+                pboxes[0]
+                for p, pboxes in boxes_by_part
+                if re.search(r"(?:^|_)(?:front_?bumper|rear_?bumper|bumper)(?:_|$|\d)", str(p.get("name") or ""), re.I)
+            ]
+
+            if cab_parts and hood_parts:
+                cab_mid_x = sum(0.5 * (b[0][0] + b[1][0]) for _p, b in cab_parts) / len(cab_parts)
+                cab_lo_x = min(b[0][0] for _p, b in cab_parts)
+                cab_hi_x = max(b[1][0] for _p, b in cab_parts)
+                cab_lo_y = min(b[0][1] for _p, b in cab_parts)
+                cab_hi_y = max(b[1][1] for _p, b in cab_parts)
+                cab_hi_z = max(b[1][2] for _p, b in cab_parts)
+                cab_nm = str(cab_parts[0][0].get("name") or "body_shell")
+                for hp, hb in hood_parts:
+                    hnm = str(hp.get("name") or "hood")
+                    h_lo_x, h_hi_x = hb[0][0], hb[1][0]
+                    h_len = max(0.05, h_hi_x - h_lo_x)
+                    overlap_x = max(0.0, min(cab_hi_x, h_hi_x) - max(cab_lo_x, h_lo_x))
+                    if (
+                        h_lo_x > cab_mid_x
+                        and h_hi_x <= cab_hi_x + 0.06
+                        and hb[0][1] >= cab_lo_y - 0.10
+                        and hb[1][1] <= cab_hi_y + 0.10
+                        and hb[1][2] <= cab_hi_z + 0.05
+                        and overlap_x >= 0.72 * h_len
+                    ):
+                        findings.append({
+                            "code": "VEHICLE_LANDMARK_BURIED",
+                            "severity": "major",
+                            "part": hnm,
+                            "issue": (
+                                f"Vehicle front hood/nose '{hnm}' (X={h_lo_x:.2f}..{h_hi_x:.2f}m) is buried inside body shell "
+                                f"'{cab_nm}' (X={cab_lo_x:.2f}..{cab_hi_x:.2f}m), hiding the front nose profile."
+                            ),
+                            "fix_hint": (
+                                f"End `{cab_nm}` (and `roof_panel`) behind the hood at X <= {max(cab_lo_x + 1.5, h_lo_x + 0.06):.2f}m "
+                                f"or extend `{hnm}` forward past `{cab_nm}` so the front hood clearly protrudes ahead of the windshield/cabin."
+                            ),
+                        })
+
+            if cab_parts:
+                cab_lo_x = min(b[0][0] for _p, b in cab_parts)
+                cab_hi_x = max(b[1][0] for _p, b in cab_parts)
+                cab_mid_x = 0.5 * (cab_lo_x + cab_hi_x)
+                cab_nm = str(cab_parts[0][0].get("name") or "body_shell")
+                front_face_x = max([cab_hi_x] + [b[1][0] for _hp, b in hood_parts])
+                for p, pboxes in boxes_by_part:
+                    nm = str(p.get("name") or "part")
+                    pb = pboxes[0]
+                    if re.search(r"(?:^|_)(?:windshield|windscreen|front_glass)(?:_|$|\d)", nm, re.I):
+                        if pb[0][0] > cab_mid_x and pb[1][0] <= cab_hi_x + 0.015:
+                            findings.append({
+                                "code": "VEHICLE_LANDMARK_BURIED",
+                                "severity": "major",
+                                "part": nm,
+                                "issue": (
+                                    f"Vehicle windshield '{nm}' (X={pb[0][0]:.2f}..{pb[1][0]:.2f}m) is buried behind the front face "
+                                    f"of '{cab_nm}' (max X={cab_hi_x:.2f}m)."
+                                ),
+                                "fix_hint": (
+                                    f"Move `{nm}` forward (or trim `{cab_nm}` behind it) so `{nm}` sits proud at the front cabin face."
+                                ),
+                            })
+                    elif re.search(r"(?:^|_)(?:front_?grille|grille|headlight|headlamp)(?:_|$|\d)", nm, re.I):
+                        if pb[0][0] > cab_mid_x and pb[1][0] <= front_face_x - 0.01:
+                            findings.append({
+                                "code": "VEHICLE_LANDMARK_BURIED",
+                                "severity": "major",
+                                "part": nm,
+                                "issue": (
+                                    f"Vehicle front detail '{nm}' (X={pb[0][0]:.2f}..{pb[1][0]:.2f}m) is buried behind the front body "
+                                    f"face (X={front_face_x:.2f}m)."
+                                ),
+                                "fix_hint": f"Bring `{nm}` forward past X={front_face_x + 0.03:.2f}m so it sits proud on the front nose.",
+                            })
+
+            # Chassis rails should not poke past the front/rear bumpers or outer body ends
+            shell_boxes = [b for _p, b in (cab_parts + hood_parts)] + bumper_boxes
+            if not shell_boxes:
+                shell_boxes = [b for _p, b in cab_parts]
+            if chassis_parts and shell_boxes:
+                outer_lo_x = min(b[0][0] for b in shell_boxes)
+                outer_hi_x = max(b[1][0] for b in shell_boxes)
+                for chp, chb in chassis_parts:
+                    chnm = str(chp.get("name") or "chassis_frame")
+                    if chb[1][0] > outer_hi_x + 0.04 or chb[0][0] < outer_lo_x - 0.04:
+                        findings.append({
+                            "code": "VEHICLE_CHASSIS_PROTRUDING",
+                            "severity": "major",
+                            "part": chnm,
+                            "issue": (
+                                f"Vehicle chassis frame '{chnm}' (X={chb[0][0]:.2f}..{chb[1][0]:.2f}m) protrudes past the front/rear "
+                                f"bumpers/body (X={outer_lo_x:.2f}..{outer_hi_x:.2f}m)."
+                            ),
+                            "fix_hint": (
+                                f"Trim `{chnm}` X span inside [{outer_lo_x + 0.05:.2f}, {outer_hi_x - 0.05:.2f}] so chassis beams do not stick past bumpers."
+                            ),
+                        })
+
+            # Wheels must sit inside the wheelbase, never poking beyond the front/rear bumper tips
+            body_shell_only = [b for _p, b in (cab_parts + hood_parts)]
+            if not body_shell_only:
+                body_shell_only = [pbs[0] for _p, pbs in veh_body_items]
+            if len(wheel_items) >= 2 and body_shell_only:
+                sh_lo_x = min(b[0][0] for b in body_shell_only)
+                sh_hi_x = max(b[1][0] for b in body_shell_only)
+                sh_len = max(0.5, sh_hi_x - sh_lo_x)
+                w_min_z = min(b[0][2] for _p, pbs in wheel_items for b in pbs)
+                w_max_z = max(b[1][2] for _p, pbs in wheel_items for b in pbs)
+                w_diam = max(0.18, w_max_z - w_min_z)
+                wheel_cxs = [0.5 * (pbs[0][0][0] + pbs[0][1][0]) for _p, pbs in wheel_items]
+                if sh_len >= 2.2 and (max(wheel_cxs) - min(wheel_cxs)) >= 0.8:
+                    for wp, wpbs in wheel_items:
+                        wnm = str(wp.get("name") or "wheel")
+                        wb = wpbs[0]
+                        wx = 0.5 * (wb[0][0] + wb[1][0])
+                        if wx > 0.0 and (wb[1][0] > sh_hi_x + 0.05 or wx > sh_hi_x - max(0.35 * w_diam, 0.035 * sh_len)):
+                            findings.append({
+                                "code": "VEHICLE_WHEEL_AT_TIP",
+                                "severity": "major",
+                                "part": wnm,
+                                "issue": (
+                                    f"Front wheel '{wnm}' sits at the extreme front tip (center X={wx:.2f}m, extends to {wb[1][0]:.2f}m "
+                                    f"vs body front {sh_hi_x:.2f}m) instead of inset under the front hood/cab."
+                                ),
+                                "fix_hint": (
+                                    f"Shift `{wnm}` (and `front_axle_beam`) inward under the front hood/cab behind the front bumper."
+                                ),
+                            })
+                        elif wx < 0.0 and (wb[0][0] < sh_lo_x - 0.05 or wx < sh_lo_x + max(0.45 * w_diam, 0.045 * sh_len)):
+                            findings.append({
+                                "code": "VEHICLE_WHEEL_AT_TIP",
+                                "severity": "major",
+                                "part": wnm,
+                                "issue": (
+                                    f"Rear wheel '{wnm}' sits at the extreme rear tip (center X={wx:.2f}m, extends to {wb[0][0]:.2f}m "
+                                    f"vs body rear {sh_lo_x:.2f}m) instead of inset inside the rear wheelbase."
+                                ),
+                                "fix_hint": (
+                                    f"Shift `{wnm}` (and `rear_axle_beam`) forward inside the rear overhang under the chassis."
+                                ),
+                            })
+
+    # 6) Cross-asset meter-scale explosion & floating foot base guards
+    is_arch_asset = (asset_cat_top in ("architecture", "castle", "building")) or bool(_ARCH_RE.search(asset_name_str))
+    is_tree_asset = _is_botanical_tree_subject(asset_name_str, asset_cat_top)
+    has_wing_or_giant = is_tree_asset or any(_WING_NAME_RE.search(str(p.get("name") or "")) for p in parts) or bool(
+        re.search(r"dragon|wyvern|griffin|pegasus|hydra|kaiju|titan|giant|colossus", asset_name_str, re.I)
+    )
+    if not is_vehicle_asset and not is_arch_asset:
+        max_part_span = 6.5 if has_wing_or_giant else 4.0
+        max_total_span = 8.5 if has_wing_or_giant else 5.5
+        exploded_parts: list[tuple[str, float, float, float]] = []
+        for p, pboxes in boxes_by_part:
+            nm = str(p.get("name") or "part")
+            lo_p, hi_p = pboxes[0]
+            sx_p, sy_p, sz_p = hi_p[0] - lo_p[0], hi_p[1] - lo_p[1], hi_p[2] - lo_p[2]
+            if max(sx_p, sy_p, sz_p) > max_part_span:
+                exploded_parts.append((nm, sx_p, sy_p, sz_p))
+        if exploded_parts:
+            for nm_e, sx_e, sy_e, sz_e in exploded_parts[:3]:
+                findings.append({
+                    "code": "EXPLODED_PART_BOUNDS",
+                    "severity": "major",
+                    "part": nm_e,
+                    "issue": (
+                        f"Part '{nm_e}' exploded to {sx_e:.2f}x{sy_e:.2f}x{sz_e:.2f}m (limit {max_part_span:.1f}m), "
+                        "crushing other features inside giant geometry (usually centimeters written instead of meters)."
+                    ),
+                    "fix_hint": (
+                        f"Rescale `{nm_e}` size and `loft` `stations` (`rx`/`ry`/`z`) into METERS (0.02..0.35m radii), NEVER centimeters."
+                    ),
+                })
+        elif max(total_x, total_y, total_z) > max_total_span:
+            findings.append({
+                "code": "EXPLODED_PART_BOUNDS",
+                "severity": "major",
+                "part": "asset",
+                "issue": (
+                    f"Overall asset bounds ({total_x:.2f}x{total_y:.2f}x{total_z:.2f}m) exceed {max_total_span:.1f}m "
+                    "meter-scale character/creature envelope."
+                ),
+                "fix_hint": "Keep parts positioned and sized in METERS (~1.4..2.4m upright biped or ~0.6..2.2m creature).",
+            })
+        foot_boxes = [
+            (str(p.get("name") or "foot"), pboxes[0])
+            for p, pboxes in boxes_by_part
+            if re.search(r"(?:^|_)(?:foot|feet|boot|boots|shoe|shoes)(?:_|$|\d)", str(p.get("name") or ""), re.I)
+        ]
+        has_mount_or_prop_below = any(
+            re.search(r"broom|pedestal|plinth|base|rock|mount", str(p.get("name") or ""), re.I)
+            for p in parts
+        )
+        if is_upright_biped and foot_boxes and not has_mount_or_prop_below:
+            low_fnm, low_fb = min(foot_boxes, key=lambda kv: kv[1][0][2])
+            if low_fb[0][2] > all_lo[2] + 0.35:
+                findings.append({
+                    "code": "FLOATING_FOOT_BASE",
+                    "severity": "major",
+                    "part": low_fnm,
+                    "issue": (
+                        f"Foot/boot '{low_fnm}' bottom Z={low_fb[0][2]:.2f}m sits >0.35m above the lowest "
+                        f"asset bound (Z={all_lo[2]:.2f}m), meaning an oversized/misplaced part protrudes below the feet."
+                    ),
+                    "fix_hint": f"Ensure `{low_fnm}` is the lowest part resting at Z=0.0 and shrink/raise any part hanging below feet.",
+                })
+
+    if is_tree_asset:
+        for p, _pboxes in boxes_by_part:
+            nm = str(p.get("name") or "part")
+            prim = str(p.get("primitive") or "").lower()
+            if prim in ("beveled_box", "box"):
+                findings.append({
+                    "code": "TREE_BOX_PRIMITIVE",
+                    "severity": "major",
+                    "part": nm,
+                    "issue": f"Tree part '{nm}' uses blocky primitive `{prim}` instead of organic branching wood or sculpted leaf sprays.",
+                    "fix_hint": f"Replace `{nm}` with `botanical_branch` (for trunk/boughs) or `leaf_spray` (for canopy leaves).",
+                })
+            elif prim in ("sphere", "cone") and re.search(r"(?:canopy|leaf|leaves|foliage|crown|bush|needle)", nm, re.I):
+                findings.append({
+                    "code": "TREE_BLOB_CANOPY",
+                    "severity": "major",
+                    "part": nm,
+                    "issue": f"Tree foliage '{nm}' uses primitive `{prim}` (lollipop blob/cone) instead of individual 3D `leaf_spray` blades.",
+                    "fix_hint": f"Replace `{nm}` with `primitive: leaf_spray` (`leaf_count: 160`, `twig_branches: 5`) anchored at the bough tips.",
+                })
+
+    return findings
+
+
+def snap_slightly_floating_parts(
+    bp: dict[str, Any],
+    *,
+    max_gap_m: float = 0.09,
+    overlap_m: float = 0.02,
+) -> list[str]:
+    """Deterministically weld slightly floating parts into the main body.
+
+    Only parts that are NOT part of the main connected body are moved, and they move as one
+    group: a detached leg chain has to travel as a whole, otherwise snapping its members onto
+    each other just re-creates the same floating cluster. Parts that are already welded are
+    left alone - pulling them onto their nearest neighbour only jitters the asset (an upper
+    leg dragged down onto its own shin instead of into the hip socket).
+
+    Mutates `bp` in-place and returns a list of snapped part descriptions.
+    """
+    parts = [p for p in (bp.get("parts") or []) if isinstance(p, dict)]
+    if len(parts) < 3:
+        return []
+    groups, _tol = blueprint_part_groups(bp)
+    if len(groups) <= 1:
+        return []
+    scale_global = max(0.05, _as_float((bp.get("asset") or {}).get("scale"), 1.0))
+    boxes = [part_world_boxes(p, scale_global) for p in parts]
+    main = max(groups, key=len)
+    snapped: list[str] = []
+    for grp in groups:
+        if grp is main:
+            continue
+        best_d = math.inf
+        best_vec = [0.0, 0.0, 0.0]
+        best_other = ""
+        for i in grp:
+            for j in main:
+                for a in boxes[i]:
+                    for b in boxes[j]:
+                        d, vec = _aabb_gap(a[0], a[1], b[0], b[1])
+                        if d < best_d:
+                            best_d, best_vec = d, list(vec)
+                            best_other = str(parts[j].get("name") or "")
+        if not (0.004 < best_d <= max_gap_m) or not best_other:
+            continue
+        # Seat the group with a solid overlap so the critic sees one body.
+        factor = (best_d + overlap_m) / max(best_d, 1e-6)
+        delta = [v * factor / scale_global for v in best_vec]
+        # ... but a part that carries the ground contact may not be lifted off the floor.
+        limit = blueprint_max_lift(bp, list(grp))
+        if delta[2] > 0.0 and limit < math.inf:
+            delta[2] = min(delta[2], limit / scale_global)
+        moved: list[str] = []
+        for i in grp:
+            p = parts[i]
+            at = p.get("at")
+            if not isinstance(at, list) or len(at) != 3:
+                continue
+            is_midline = (not p.get("mirror_y")) and abs(_as_float(at[1], 0.0)) < 0.015
+            try:
+                p["at"] = [
+                    round(float(at[0]) + delta[0], 4),
+                    round(float(at[1]) + (0.0 if is_midline else delta[1]), 4),
+                    round(float(at[2]) + delta[2], 4),
+                ]
+                moved.append(str(p.get("name") or ""))
+            except (TypeError, ValueError):
+                continue
+        if moved:
+            snapped.append(f"{','.join(moved)}->{best_other} ({best_d:.3f}m)")
+            for i in grp:
+                boxes[i] = part_world_boxes(parts[i], scale_global)
+    return snapped
+
+def _fmt3(x: float, y: float, z: float) -> str:
+    return f"({x:.3f}, {y:.3f}, {z:.3f})"
 
 
 def synthesize_manifest(
@@ -2969,7 +5122,6 @@ def synthesize_manifest(
         "mesh_blueprint": "blueprint.yml",
         "mesh_out": f"build/{slug}_mesh.glb",
         "mesh_tex_size": tex_sz,
-        "script": f"{slug}_pack.bd",
         "render_mode": "architecture" if archetype == "architecture" else "character",
         "fps": 30,
         "clips": eff_clips,
@@ -3509,7 +5661,27 @@ def _invoke_blueprint_with_rescue(
     raw_reply = ""
     call_err = ""
     try:
-        raw_reply = _invoke_model_json(model, system_prompt, user_prompt, is_local_cpu=is_local_cpu)
+        if not is_local_cpu and providers._handoff_mod().split_cloud_local_enabled():
+            lworkers = providers.local_worker_models()
+            if lworkers:
+                def _valid_bp_json(cand_s: str) -> bool:
+                    bp_cand, _ = parse_blueprint_yaml(
+                        cand_s, name=name, archetype=archetype, min_parts=min_parts, ground_to_floor=ground_to_floor,
+                    )
+                    return bp_cand is not None
+                raw_reply, _hmeta = providers._handoff_mod().handoff_reason_then_local(
+                    planner=model,
+                    local_worker=lworkers[0],
+                    task_prompt=user_prompt,
+                    output_kind="blueprint_json",
+                    schema_hint=_BLUEPRINT_SCHEMA_HINT,
+                    planner_system=system_prompt,
+                    plan_tokens=1536,
+                    worker_tokens=3072,
+                    validate_fn=_valid_bp_json,
+                )
+        if not raw_reply:
+            raw_reply = _invoke_model_json(model, system_prompt, user_prompt, is_local_cpu=is_local_cpu)
     except providers.ProviderError as e:
         call_err = str(e)
         partial = (getattr(e, "partial_text", "") or "").strip()
@@ -3801,51 +5973,6 @@ def find_kit_binary(repo_root: Path = ROOT) -> Path | None:
     return None
 
 
-def find_bonedry_binary(repo_root: Path = ROOT) -> Path | None:
-    """Locate compiled `bonedry` binary if present."""
-    for cand in (
-        os.environ.get("BONEDRY_BIN", ""),
-        str(repo_root / "target" / "release" / "bonedry"),
-        str(repo_root / "target" / "debug" / "bonedry"),
-        shutil.which("bonedry") or "",
-    ):
-        if cand and Path(cand).is_file():
-            return Path(cand)
-    return None
-
-
-def _bump_bind_skin_res_in_bd(bd_text: str, min_res: int = 64) -> tuple[str, bool]:
-    """Raise `bind_skin(..., res=N, ...)` voxel resolution to at least `min_res` when lower."""
-    changed = False
-
-    def _patch_res(match: re.Match[str]) -> str:
-        nonlocal changed
-        if int(match.group(2)) < min_res:
-            changed = True
-            return f"{match.group(1)}{min_res}"
-        return match.group(0)
-
-    out = re.sub(r"(bind_skin\([^)]*\bres\s*=\s*)(\d+)", _patch_res, bd_text)
-    return out, changed
-
-
-def _disable_skin_collapse_in_bd(bd_text: str) -> str:
-    """Ensure every `lint(...)` call in a `.bd` script sets `skin_collapse=false`."""
-    def _patch_lint(match: re.Match[str]) -> str:
-        args = match.group(1).strip()
-        if re.search(r"\bskin_collapse\s*=", args):
-            patched = re.sub(r"\bskin_collapse\s*=\s*(?:true|false)", "skin_collapse=false", args)
-        elif args:
-            patched = f"{args}, skin_collapse=false"
-        else:
-            patched = "swept_collision=false, skin_collapse=false"
-        return f"lint({patched})"
-
-    if re.search(r"\blint\s*\(", bd_text):
-        return re.sub(r"\blint\s*\(([^)]*)\)", _patch_lint, bd_text)
-    return bd_text.rstrip() + "\n  | lint(swept_collision=false, skin_collapse=false)\n"
-
-
 def _format_gate_failure(gate_data: dict[str, Any] | None, stdout: str, stderr: str, returncode: int) -> str:
     """Format a concise failure reason prioritizing structured `verdict.json` problems."""
     if isinstance(gate_data, dict):
@@ -4018,32 +6145,12 @@ def verify_scaffold_dir(
                 msg = "; ".join(str(f.get("issue") or f.get("code")) for f in blocking[:4])
                 return False, f"agentrig-kit critic found geometry error(s): {msg}", details
 
-    if verify_gate and (find_bonedry_binary(repo_root) is not None or used_neural_full):
+    if verify_gate:
         ok_gate, gate_msg, gate_data = _run_pipeline_gate_once(recipe_dir, repo_root)
-        if not ok_gate and allow_major_warnings and "SKIN_COLLAPSE" in gate_msg.upper():
-            # Dense procedural sculpted glTFs with fine bristles/strands can fail voxel bind_skin at res=48;
-            # retry at res=64 first and only disable skin_collapse lint if geometry still collapses.
-            script_rel = str(manifest.get("script") or f"{recipe_dir.parent.name}_pack.bd")
-            bd_path = recipe_dir / script_rel
-            if bd_path.is_file():
-                bd_text = bd_path.read_text(encoding="utf-8")
-                bumped_text, bumped = _bump_bind_skin_res_in_bd(bd_text, min_res=64)
-                if bumped:
-                    bd_path.write_text(bumped_text, encoding="utf-8")
-                    bd_text = bumped_text
-                    details["bind_skin_res_bumped"] = 64
-                    ok_gate, gate_msg, gate_data = _run_pipeline_gate_once(recipe_dir, repo_root)
-                if not ok_gate and "SKIN_COLLAPSE" in gate_msg.upper():
-                    relaxed_text = _disable_skin_collapse_in_bd(bd_text)
-                    if relaxed_text != bd_text:
-                        bd_path.write_text(relaxed_text, encoding="utf-8")
-                        details["lint_skin_collapse_relaxed"] = True
-                        ok_gate, gate_msg, gate_data = _run_pipeline_gate_once(recipe_dir, repo_root)
         if gate_data is not None:
             details["gate"] = gate_data
         if not ok_gate:
             return False, f"run_pipeline gate failed: {gate_msg}", details
-
     return True, "ok", details
 
 
@@ -4061,18 +6168,15 @@ def write_scaffold_files(
     stage5_gaps: list[str] | None = None,
     tri_budget: int | None = None,
 ) -> dict[str, Path]:
-    """Write `blueprint.yml`, `<slug>_pack.bd`, `manifest.yml`, and `improve.yml` into `out_dir`."""
+    """Write `blueprint.yml`, `manifest.yml`, and `improve.yml` into `out_dir`."""
     out_dir.mkdir(parents=True, exist_ok=True)
     bp_path = out_dir / "blueprint.yml"
     bp_path.write_text(
         yaml.safe_dump(blueprint, sort_keys=False, allow_unicode=True),
         encoding="utf-8",
     )
-
-    bd_text, clips, sm_name = synthesize_pack_bd(slug, archetype, blueprint=blueprint)
-    bd_path = out_dir / f"{slug}_pack.bd"
-    bd_path.write_text(bd_text, encoding="utf-8")
-
+    clips = ["idle"]
+    sm_name: str | None = None
     hf_rel = "assets/front_sculpt.glb" if (out_dir / "assets" / "front_sculpt.glb").is_file() else None
     nf_rel = "assets/neural_full.glb" if (out_dir / "assets" / "neural_full.glb").is_file() else None
     ref_rel = "ref_front.png" if (out_dir / "ref_front.png").is_file() else None
@@ -4107,7 +6211,6 @@ def write_scaffold_files(
 
     return {
         "blueprint": bp_path,
-        "pack_bd": bd_path,
         "manifest": man_path,
         "improve": imp_path,
     }
@@ -6688,7 +8791,7 @@ def _archive_and_clean_failed_scaffold(
         (diag_dir / "final_gate_error.json").write_text(
             json.dumps(extra_diag, indent=2, default=str), encoding="utf-8",
         )
-    for ship_file in ("manifest.yml", "blueprint.yml", f"{slug}_pack.bd", "improve.yml"):
+    for ship_file in ("manifest.yml", "blueprint.yml", "improve.yml"):
         fp = out_dir / ship_file
         if fp.is_file():
             try:
@@ -7060,6 +9163,8 @@ def scaffold_new_recipe(
                             raw_gen_glb,
                             full_p,
                             fallback_rgb=(float(fb_rgb[0]), float(fb_rgb[1]), float(fb_rgb[2])),
+                            bake_size=768,
+                            source_backend=str(gen_res.backend_used or ""),
                         )
                     except Exception as _prep_exc:  # noqa: BLE001
                         shutil.copy2(raw_gen_glb, full_p)
@@ -7404,7 +9509,10 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--target-platform", default="", help="Optional target engine/platform (e.g. mobile, unity, ue5, godot, web)")
     ap.add_argument("--assembly-line", dest="assembly_line", action="store_true", default=None, help="Build & critic-test individual component stations in parallel before socket assembly")
     ap.add_argument("--no-assembly-line", dest="assembly_line", action="store_false", help="Disable parallel component assembly line and generate monolithically")
+    ap.add_argument("--split-cloud-local", action="store_true", help="Let Cloud models handle planning/reasoning while local LLM (llama.cpp / NeuralSplice :18092) compiles strict output")
     args = ap.parse_args(argv)
+    if args.split_cloud_local:
+        os.environ["AGENTRIG_SPLIT_CLOUD_LOCAL"] = "1"
 
     def _parse_tri_budget(raw: str | int | None) -> int | None:
         if raw is None:

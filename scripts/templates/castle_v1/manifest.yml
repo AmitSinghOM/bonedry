@@ -3,7 +3,8 @@ id: castle/v1
 mesh_script: mesh.py
 mesh_out: build/castle_mesh.glb
 preserve_source_mesh: true
-script: castle.bd
+pipeline_mode: direct_mesh
+rig: direct_mesh_rigid
 render_mode: architecture
 fps: 30
 design_spec: design_spec.yml

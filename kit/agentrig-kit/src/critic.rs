@@ -614,7 +614,7 @@ pub fn critic_doc(
                                         "Mesh '{}' has {} JOINTS_0 indices >= skin joint count ({}).",
                                         mname, oob, joint_limit
                                     ),
-                                    fix_hint: "Re-bind skin weights against the skeleton in the .bd script.".into(),
+                                    fix_hint: "Re-check part attachments and skinning bounds in blueprint.yml.".into(),
                                 });
                             }
                         }
@@ -941,7 +941,7 @@ pub fn critic_doc(
                                         "Rig bone '{}' -> '{}' has near-zero length ({:.5}m).",
                                         jname, cname, blen
                                     ),
-                                    fix_hint: "Separate parent and child joint coordinates in the .bd skeleton.".into(),
+                                    fix_hint: "Separate parent and child part joint anchors in blueprint.yml.".into(),
                                 });
                             }
                         }

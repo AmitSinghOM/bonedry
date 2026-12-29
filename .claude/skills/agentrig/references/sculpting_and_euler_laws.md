@@ -32,10 +32,9 @@ Every cylindrical/tapered primitive (`capsule`, `cylinder`, `cone`, `lathe`, `lo
    - Creature wing membranes MUST use `stitched_leather` or `scales_chitin` (NEVER plaid `woven_cloth`).
 5. **Symmetry Hygiene & Sockets:** Paired left parts sit at `at[1] > 0` with `_L` + `mirror_y: true` (never also emit `_R`). Midline (`y = 0`) parts keep `mirror_y: false`. Attach held props to positive `+Z_local` limb tail sockets.
 
-## Rust Companion (`agentrig-kit`), Direct-Mesh & BoneDry `.bd` Traps
+## Rust Companion (`agentrig-kit`) & Direct-Mesh Pipeline
 - `agentrig-kit sculpt <blueprint.yml> --tex-size 512 --out mesh.glb` — deterministic `512px+` PBR sculpted GLB (compiled statically via `x86_64-unknown-linux-musl` in CI so zero host GLIBC drift).
 - `agentrig-kit critic <blueprint.yml>` — fast geometric & `attach_to` connectivity audit.
 - **`pipeline_mode: direct_mesh`:** Exports `agentrig-kit` sculpted GLB directly (bypassing BoneDry completely) for static assets, supercars, props, architecture, and botanical trees.
 - **`agentrig-kit graft --rig rig.glb --mesh mesh.glb --out final.glb`:** Only when skinned BoneDry animation clips are explicitly requested.
-- **BoneDry `.bd` DSL Operator Contract (skinned `.bd` rigs only):** Valid `.bd` 3D part ops are ONLY `part_box`, `part_cyl`, `part_capsule`, `part_gear`, `part_biped`. **NEVER** invent `part_cylinder`, `part_beveled_box`, `part_irregular_platform`, or `part_cone`. Omit `state_machine()` completely on single-clip packs; multi-clip transitions reference only clips in `pack_clips([...])`.
-- See `NIM_GUIDE.md` for NVIDIA NIM routing & CPU `llama.cpp` fallback (`verify/improve/providers.yml`). Keep `crates/` untouched.
+- See `NIM_GUIDE.md` for NVIDIA NIM routing & CPU `llama.cpp` fallback (`verify/improve/providers.yml`). Keep `kit/agentrig-kit` self-contained and pure Rust.

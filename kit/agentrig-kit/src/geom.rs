@@ -910,6 +910,202 @@ fn taubin_smooth_creased(raw: &mut RawMesh, passes: u8, crease_deg: Option<f32>)
     }
 }
 
+/// Polish an arbitrary triangle mesh (e.g. marching-cubes neural mesh or procedural asset):
+/// removes degenerate triangles, runs crease-preserving Taubin smoothing to suppress stair-step
+/// jitter, applies bounded dihedral ridge unsharp sharpening, and recomputes seam-welded normals
+/// (respecting optional `crease_deg`) plus MikkTSpace tangents while keeping vertex ordering intact
+/// so existing `COLOR_0` / `TEXCOORD_0` accessors stay aligned.
+pub fn polish_mesh_attributes(
+    positions: &mut [[f32; 3]],
+    uvs: Option<&[[f32; 2]]>,
+    indices: &[u32],
+    taubin_passes: u8,
+    sharpen_strength: f32,
+    crease_deg: Option<f32>,
+) -> (Vec<u32>, Vec<[f32; 3]>, Option<Vec<[f32; 4]>>, usize) {
+    let vcount = positions.len();
+    let total_tris = indices.len() / 3;
+    let mut valid_idx = Vec::with_capacity(indices.len());
+    let mut degenerates_removed = 0usize;
+    for tri in indices.chunks_exact(3) {
+        let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+        if i0 >= vcount || i1 >= vcount || i2 >= vcount || i0 == i1 || i1 == i2 || i2 == i0 {
+            degenerates_removed += 1;
+            continue;
+        }
+        let cross = v3_cross(
+            v3_sub(positions[i1], positions[i0]),
+            v3_sub(positions[i2], positions[i0]),
+        );
+        if v3_dot(cross, cross) < 1e-18 {
+            degenerates_removed += 1;
+            continue;
+        }
+        valid_idx.push(tri[0]);
+        valid_idx.push(tri[1]);
+        valid_idx.push(tri[2]);
+    }
+    if valid_idx.len() < 3 || vcount == 0 {
+        let fallback_nrm = vec![[0.0, 1.0, 0.0]; vcount];
+        let fallback_tan = uvs
+            .filter(|u| u.len() == vcount)
+            .map(|u| compute_tangents(positions, &fallback_nrm, u, &valid_idx));
+        return (valid_idx, fallback_nrm, fallback_tan, degenerates_removed);
+    }
+
+    let dummy_uvs;
+    let uv_slice: &[[f32; 2]] = match uvs.filter(|u| u.len() == vcount) {
+        Some(u) => u,
+        None => {
+            dummy_uvs = vec![[0.0, 0.0]; vcount];
+            &dummy_uvs
+        }
+    };
+
+    let mut raw = RawMesh {
+        positions: positions.to_vec(),
+        uvs: uv_slice.to_vec(),
+        indices: valid_idx.clone(),
+    };
+    if taubin_passes > 0 {
+        // Run manifold-interior Taubin relaxation first (`crease_deg = None`) so voxel /
+        // marching-cubes stair-step facets are never misclassified as hard creases and pinned.
+        // Open boundaries (`adj.len() != 2`) remain pinned automatically.
+        taubin_smooth_creased(&mut raw, taubin_passes, None);
+    }
+
+    let alpha = if sharpen_strength.is_finite() {
+        sharpen_strength.clamp(0.0, 0.55)
+    } else {
+        0.0
+    };
+    if alpha > 1e-4 {
+        let mut topo = build_canonical_topology(&raw, crease_deg);
+        let n_canon = topo.c_pos.len();
+        let mut c_nrm_acc = vec![[0.0f32; 3]; n_canon];
+        for tri in raw.indices.chunks_exact(3) {
+            let (c0, c1, c2) = (
+                topo.v_to_c[tri[0] as usize],
+                topo.v_to_c[tri[1] as usize],
+                topo.v_to_c[tri[2] as usize],
+            );
+            let fnrm = v3_cross(
+                v3_sub(topo.c_pos[c1], topo.c_pos[c0]),
+                v3_sub(topo.c_pos[c2], topo.c_pos[c0]),
+            );
+            c_nrm_acc[c0] = v3_add(c_nrm_acc[c0], fnrm);
+            c_nrm_acc[c1] = v3_add(c_nrm_acc[c1], fnrm);
+            c_nrm_acc[c2] = v3_add(c_nrm_acc[c2], fnrm);
+        }
+        let c_nrm: Vec<[f32; 3]> = c_nrm_acc.into_iter().map(v3_norm).collect();
+        let prev = topo.c_pos.clone();
+        for c in 0..n_canon {
+            let cn = &topo.crease_nbrs[c];
+            if cn.len() == 1 || cn.len() >= 3 {
+                continue;
+            }
+            let nbrs: &[usize] = if cn.len() == 2 { cn } else { &topo.all_nbrs[c] };
+            if nbrs.is_empty() {
+                continue;
+            }
+            let mut avg = [0.0f32; 3];
+            let mut edge_sum = 0.0f32;
+            let mut min_dot = 1.0f32;
+            let nc = c_nrm[c];
+            for &ni in nbrs {
+                avg = v3_add(avg, prev[ni]);
+                edge_sum += v3_len(v3_sub(prev[ni], prev[c]));
+                let d = v3_dot(nc, c_nrm[ni]);
+                if d < min_dot {
+                    min_dot = d;
+                }
+            }
+            avg = v3_scale(avg, 1.0 / (nbrs.len() as f32));
+            let mean_edge = edge_sum / (nbrs.len() as f32);
+            // Only boost gentle-to-moderate ridges (1 - dot in [0.03 .. 0.65], ~14 deg .. 70 deg)
+            let curv = 1.0 - min_dot.clamp(-1.0, 1.0);
+            let mask = if curv < 0.03 || curv > 0.72 {
+                0.0
+            } else {
+                let ramp_in = ((curv - 0.03) / 0.12).clamp(0.0, 1.0);
+                let ramp_out = ((0.72 - curv) / 0.22).clamp(0.0, 1.0);
+                ramp_in * ramp_out
+            };
+            if mask <= 1e-4 {
+                continue;
+            }
+            let delta = v3_scale(v3_sub(prev[c], avg), alpha * mask);
+            let dlen = v3_len(delta);
+            let cap = 0.25 * mean_edge;
+            let clamped = if dlen > cap && dlen > 1e-8 {
+                v3_scale(delta, cap / dlen)
+            } else {
+                delta
+            };
+            topo.c_pos[c] = v3_add(prev[c], clamped);
+        }
+        for (vi, p) in raw.positions.iter_mut().enumerate() {
+            *p = topo.c_pos[topo.v_to_c[vi]];
+        }
+    }
+
+    positions.copy_from_slice(&raw.positions);
+
+    // Recompute seam-welded normals respecting optional crease threshold without changing vertex order.
+    let n_tris = valid_idx.len() / 3;
+    let mut face_raw = Vec::with_capacity(n_tris);
+    let mut face_nrm = Vec::with_capacity(n_tris);
+    let mut vert_own_acc = vec![[0.0f32; 3]; vcount];
+    let mut pos_faces: HashMap<[i32; 3], Vec<usize>> = HashMap::with_capacity(vcount);
+    for (ti, tri) in valid_idx.chunks_exact(3).enumerate() {
+        let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+        let area_nrm = v3_cross(
+            v3_sub(positions[i1], positions[i0]),
+            v3_sub(positions[i2], positions[i0]),
+        );
+        let unit_nrm = v3_norm(area_nrm);
+        face_raw.push(area_nrm);
+        face_nrm.push(unit_nrm);
+        for &vi in &[i0, i1, i2] {
+            vert_own_acc[vi] = v3_add(vert_own_acc[vi], area_nrm);
+            pos_faces.entry(quantize_pos(positions[vi])).or_default().push(ti);
+        }
+    }
+
+    let cos_thresh = crease_deg.map(|d| d.clamp(1.0, 179.0).to_radians().cos());
+    let mut normals = Vec::with_capacity(vcount);
+    for vi in 0..vcount {
+        let own = vert_own_acc[vi];
+        let own_dir = v3_norm(own);
+        let q = quantize_pos(positions[vi]);
+        let mut acc = [0.0f32; 3];
+        if let Some(nbrs) = pos_faces.get(&q) {
+            for &nti in nbrs {
+                if let Some(ct) = cos_thresh {
+                    if v3_dot(own_dir, face_nrm[nti]) < ct {
+                        continue;
+                    }
+                }
+                acc = v3_add(acc, face_raw[nti]);
+            }
+        }
+        let nrm = if v3_len(acc) > 1e-8 {
+            v3_norm(acc)
+        } else if v3_len(own) > 1e-8 {
+            own_dir
+        } else {
+            [0.0, 1.0, 0.0]
+        };
+        normals.push(nrm);
+    }
+
+    let tangents = uvs
+        .filter(|u| u.len() == vcount)
+        .map(|u| compute_tangents(positions, &normals, u, &valid_idx));
+    let _ = total_tris;
+    (valid_idx, normals, tangents, degenerates_removed)
+}
+
 /// Compute smooth or crease-angle-split normals and Mikktspace-style per-vertex tangents.
 fn finalize_mesh(name: String, material: String, raw: RawMesh, crease_deg: Option<f32>) -> MeshData {
     let n_tris = raw.indices.len() / 3;

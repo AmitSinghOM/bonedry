@@ -35,38 +35,8 @@ import judge_vision  # noqa: E402
 
 
 def find_engine() -> tuple[list[str], str]:
-    """Return (command prefix, label) for a runnable engine.
-
-    Prefers the native binary; falls back to the npm/WASM entry point, which is
-    what CI produces first and what makes the whole pipeline usable without a
-    compiled native build.
-    """
-    for rel in (
-        Path("target/release/bonedry"),
-        Path("target/release/bonedry.exe"),
-        ROOT / "target/release/bonedry",
-        ROOT / "target/release/bonedry.exe",
-    ):
-        if rel.exists():
-            return [str(rel)], "native"
-
-    npm_bin = ROOT / "npm/bin/bonedry.mjs"
-    wasm = ROOT / "npm/wasm/bonedry.wasm"
-    if npm_bin.exists() and (wasm.exists() or (ROOT / "npm/wasm").exists()):
-        node = shutil.which("node")
-        if node:
-            return [node, str(npm_bin)], "wasm"
-    return [], "none"
-
-
-def run_export(cmd: list[str], script: Path, outs: list[Path], workdir: Path) -> tuple[bool, str]:
-    full = list(cmd) + ["eval", "--strict", "--deny-warnings", "--json", str(script)]
-    for o in outs:
-        full += ["--out", str(o)]
-    proc = subprocess.run(full, cwd=workdir, capture_output=True, text=True)
-    if proc.returncode != 0:
-        return False, f"eval failed rc={proc.returncode}: {proc.stderr.strip()[:400]}"
-    return True, proc.stdout
+    """Return the active AgentRig geometry pipeline mode (`direct_mesh`)."""
+    return [], "direct_mesh"
 
 
 def _find_blender_bin() -> str | None:
@@ -421,7 +391,7 @@ def _write_direct_contact_png(out_png: Path, glb_path: Path) -> None:
 
 
 def _export_direct_mesh_targets(mesh_src: Path, outs: list[Path], manifest: dict) -> dict:
-    """Export `.glb`, Godot/Unity/UE GLBs, `.godot.tscn`, `.ue.usda`, and `.contact.png` directly — zero BoneDry."""
+    """Export `.glb`, Godot/Unity/UE GLBs, `.godot.tscn`, `.ue.usda`, and `.contact.png` via direct_mesh."""
     clips = [str(c) for c in (manifest.get("clips") or ["idle"])]
     clip_name = clips[0] if clips else "idle"
     motion_glb = _ensure_glb_has_motion_clip(mesh_src.read_bytes(), clip_name=clip_name)
@@ -475,7 +445,7 @@ def _export_direct_mesh_targets(mesh_src: Path, outs: list[Path], manifest: dict
             )
         elif nm.endswith(".png"):
             _write_direct_contact_png(o, mesh_src)
-    return {"mode": "direct_mesh", "source": mesh_src.name, "clip": clip_name, "bonedry_skipped": True}
+    return {"mode": "direct_mesh", "source": mesh_src.name, "clip": clip_name, "direct_mesh": True}
 
 
 def run_mesh_script(manifest: dict, mdir: Path) -> tuple[bool, Path | None, str]:
@@ -722,29 +692,12 @@ def main(argv: list[str]) -> int:
     mpath = Path(args.manifest)
     manifest = yaml.safe_load(mpath.read_text(encoding="utf-8"))
     rid = manifest.get("id", mpath.parent.name)
-    script = mpath.parent / manifest.get("script", f"{mpath.parent.name}.bd")
-    if not script.exists():
-        script = mpath.with_suffix(".bd")
-
-    pipeline_mode = str(manifest.get("pipeline_mode") or "").strip().lower()
-    if pipeline_mode == "direct_mesh":
-        cmd, engine_label = [], "direct_mesh"
-    else:
-        cmd, engine_label = find_engine()
+    engine_label = "direct_mesh"
     report: dict = {"recipe": rid, "engine": engine_label, "checks": [], "problems": []}
-
-    if engine_label == "none":
-        report.update(status="SKIPPED",
-                      reason="no engine binary and no npm/wasm entry point found; build first")
-        _emit_report(report, args.report)
-        return 3
 
     workdir = ROOT
     outdir = Path(args.outdir).resolve()
     outdir.mkdir(parents=True, exist_ok=True)
-    # Absolute paths are required: the engine resolves a relative --out against
-    # the *script's* directory, not the CWD, which silently drops exports next
-    # to the recipe files.
     outs = [outdir / name.rsplit("/", 1)[-1] for name in manifest.get("exports", [])]
 
     mesh_ok, mesh_src, mesh_err = run_mesh_script(manifest, mpath.parent)
@@ -755,29 +708,14 @@ def main(argv: list[str]) -> int:
     if mesh_src is not None:
         report["mesh_source"] = str(mesh_src.name)
 
-    if pipeline_mode == "direct_mesh":
-        if mesh_src is None or not mesh_src.is_file():
-            report.update(status="FAIL", problems=["direct_mesh requires blueprint.yml, neural_full_glb, or mesh_script output"])
-            _emit_report(report, args.report)
-            return 1
-        dmeta = _export_direct_mesh_targets(mesh_src, outs, manifest)
-        report["export"] = True
-        report["direct_mesh"] = dmeta
-        report["engine_json_keys"] = ["direct_mesh"]
-    else:
-        ok, msg = run_export(cmd, script, outs, workdir)
-        report["export"] = ok
-        if not ok:
-            report.update(status="FAIL", problems=[msg])
-            _emit_report(report, args.report)
-            return 1
-        try:
-            data = json.loads(msg)
-        except json.JSONDecodeError:
-            data = {}
-        if data.get("lint") is not None:
-            report["problems"].append(f"lint not clean under --deny-warnings: {data['lint']}")
-        report["engine_json_keys"] = sorted(data.keys())
+    if mesh_src is None or not mesh_src.is_file():
+        report.update(status="FAIL", problems=["direct_mesh requires blueprint.yml, neural_full_glb, or mesh_script output"])
+        _emit_report(report, args.report)
+        return 1
+    dmeta = _export_direct_mesh_targets(mesh_src, outs, manifest)
+    report["export"] = True
+    report["direct_mesh"] = dmeta
+    report["engine_json_keys"] = ["direct_mesh"]
 
     missing = [str(o) for o in outs if not o.exists()]
     if missing:
@@ -785,32 +723,13 @@ def main(argv: list[str]) -> int:
         _emit_report(report, args.report)
         return 1
 
-    # ---- post-export UV/texture graft (skipped under direct_mesh since mesh_src is exported directly)
-    if mesh_src is not None and pipeline_mode != "direct_mesh":
-        try:
-            grafted = run_kit_graft(mesh_src, outs)
-            if grafted is not None:
-                if grafted:
-                    report["mesh_graft"] = grafted
-                    report["mesh_graft_engine"] = "agentrig-kit"
-            else:
-                import glb_graft
-
-                grafted = glb_graft.graft_exports(mesh_src, outs)
-                if grafted:
-                    report["mesh_graft"] = grafted
-                    report["mesh_graft_engine"] = "python"
-        except Exception as e:  # noqa: BLE001 — structural gate below still checks GLBs
-            report["mesh_graft_note"] = f"not applied: {type(e).__name__}: {e}"[:200]
-    else:
-        try:
-            import glb_graft
-
-            uv_res = glb_graft.ensure_uvs_exports(outs)
-            if uv_res:
-                report["fallback_uvs"] = uv_res
-        except Exception as e:  # noqa: BLE001 — non-fatal fallback
-            report["fallback_uvs_note"] = f"not applied: {type(e).__name__}: {e}"[:200]
+    try:
+        import glb_graft
+        uv_res = glb_graft.ensure_uvs_exports(outs)
+        if uv_res:
+            report["fallback_uvs"] = uv_res
+    except Exception as e:  # noqa: BLE001 — non-fatal fallback
+        report["fallback_uvs_note"] = f"not applied: {type(e).__name__}: {e}"[:200]
 
     # ---- our material treatment -----------------------------------------
     # The DSL exposes color= and nothing else, so the engine writes every

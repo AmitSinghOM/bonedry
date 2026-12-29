@@ -24,15 +24,7 @@ ROOT = Path(__file__).resolve().parent.parent.parent
 REGISTRY = ROOT / "recipes" / "registry.yml"
 SKILL_DOC = ROOT / "docs" / "agentrig" / "SKILL.md"
 
-DEFAULT_SYSTEM = """You edit generic AgentRig game & animation asset scripts in the BoneDry `.bd` DSL.
-Hard rules (follow strictly regardless of model size):
-1. Reply with ONLY the complete revised `.bd` script — no prose, no explanation, no markdown fences.
-2. BoneDry-Pipe syntax ONLY: chain operators with `|` (never `.op()`), leading zero on EVERY float (`0.5`, never `.5`), lowercase `true`/`false`, comments start with `//` (never `#`), no trailing `;`, and NEVER emit `{...}`, `@`, or `...` placeholders.
-3. Preserve EVERY required structural operator verbatim (`skeleton()`, `bind_skin()`, `rig_from_parts()`, `bone()`, `pack_clips()`, `state_machine()`) and keep all declared clips.
-4. Coordinate law: Z-up meters, `+X` forward, `+Y` left, `Z = 0` ground. Limb/appendage sockets MUST use positive `at=(0.0, 0.0, +len)` so props mount outward, never backward into the body.
-5. If judge checks or visual defects are reported, fix every reported defect decisively (silhouette clarity, clean attachment, grounded contact, proportion balance).
-6. If all checks already pass, elevate visual craft so this version wins a blind A/B render comparison (stronger Primary -> Secondary -> Tertiary silhouette layering, distinct material/color contrast, richer secondary motion/cloth/prop proportions) while keeping `--strict --deny-warnings` lint 100% clean.
-"""
+DEFAULT_SYSTEM = """You edit generic AgentRig game & animation asset configurations cleanly."""
 
 
 def registry_constraints(path: Path | None = None) -> str:
@@ -52,7 +44,7 @@ def registry_constraints(path: Path | None = None) -> str:
 
 MICRO_CRAFT_CARD = """Compact craft & 5-stage workflow card (1B-1T safe):
 - 5-Stage Creation Order: (1) Understand appearance & save `design_spec.yml` checkpoints -> (2) Build & review bare `skeleton_blueprint.yml` end-to-end (audit + critic + turnaround render + vision) -> (3) Wrap sculpted mesh volumes locked to approved skeleton anchors -> (4) Polish skin, tone, and PBR material contrast without shifting geometry -> (5) Compare final renders against every Stage-1 saved point and repair misses.
-- Syntax: pipe `|` only, leading zeros (`0.5`), lowercase `true`/`false`, `//` comments.
+- Syntax: valid agentrig-kit YAML/JSON Blueprint (`version`, `asset`, `materials`, `parts`) or clean Python `meshkit` module.
 - Space: Z-up meters, `+X` forward, `+Y` left, `-Y` right, `Z = 0` ground, positive `+Z_local` limb sockets.
 - Euler XYZ (`R=Rz*Ry*Rx`) for local `+Z` (`loft`/`cone`/`capsule`/`lathe`): UP `+Z`=[0,0,0], DOWN `-Z`=[0,180,0], FORWARD `+X`=[0,90,0], BACKWARD `-X`=[0,-90,0] (tails/exhausts!), OUTWARD LEFT `+Y`=[-90,0,0] (wings/arms/fins!).
 - Skeleton & silhouette: lift legged torsos off ground (`torso_bottom_z >= 0.25*H`), upright biped shoulders are wider along Y than chest depth X while horizontal creatures are longer along X than Y, use `extrude_poly`/`beveled_box` for flat membranes/fins (NEVER `lathe`), and set `mirror_y: true` ONLY on left (`+Y`) parts."""
@@ -94,6 +86,7 @@ def skill_craft_context(skill_doc: Path | None = None, skill_state: Path | None 
         default_state = ROOT / "skills" / "state.yml"
         if default_state.exists():
             state_file = default_state
+
     lessons: list[str] = []
     st: dict = {}
     if state_file is not None and state_file.exists():
@@ -103,37 +96,23 @@ def skill_craft_context(skill_doc: Path | None = None, skill_state: Path | None 
         except Exception:  # noqa: BLE001
             st = {}
             lessons = []
+
     if st and not compact:
         structured = sk.format_prompt_knowledge(st, rig_family=rig_family)
         if structured:
             chunks.append(structured)
+
     if extra_lessons:
         for ln in extra_lessons.splitlines():
             s = ln.lstrip("- ").strip()
             if s and s not in lessons:
                 lessons.append(s)
+
     if lessons:
         max_l = 6 if compact else 12
         chunks.append("Proven craft lessons learned across prior assets:\n"
                       + "\n".join(f"- {l}" for l in lessons[-max_l:]))
     return "\n\n".join(chunks)
-
-
-def required_tokens(manifest: dict, base_text: str = "") -> list[str]:
-    """Operators a rewrite must keep or it is not the same asset/rig any more."""
-    rig = str(manifest.get("rig", "")).lower()
-    tokens = []
-    if "rig_from_parts" in rig:
-        tokens.append("rig_from_parts")
-    elif "skeleton" in rig:
-        tokens += ["skeleton(", "bind_skin"]
-    if "biped_rig" in rig:
-        tokens.append("biped_rig")
-    if "quadruped_rig" in rig:
-        tokens.append("quadruped_rig")
-    if not tokens and "pack_clips(" in base_text:
-        tokens.append("pack_clips(")
-    return tokens
 
 
 _SAFE_MESH_IMPORTS = frozenset({
@@ -149,42 +128,6 @@ _FORBIDDEN_OS_ATTRS = frozenset({
     "kill", "remove", "unlink", "rmdir", "removedirs", "rename", "replace",
     "chmod", "chown", "environ", "putenv", "unsetenv",
 })
-
-
-def _strip_bd_comments(script: str) -> str:
-    """Strip BoneDry `//` and `#` comments outside quoted strings so comments cannot satisfy required operators."""
-    out: list[str] = []
-    for ln in (script or "").splitlines():
-        in_str = False
-        esc = False
-        buf: list[str] = []
-        i = 0
-        n = len(ln)
-        while i < n:
-            ch = ln[i]
-            if esc:
-                buf.append(ch)
-                esc = False
-                i += 1
-                continue
-            if ch == "\\" and in_str:
-                buf.append(ch)
-                esc = True
-                i += 1
-                continue
-            if ch == '"':
-                in_str = not in_str
-                buf.append(ch)
-                i += 1
-                continue
-            if not in_str:
-                if ch == "#" or (ch == "/" and i + 1 < n and ln[i + 1] == "/"):
-                    break
-            buf.append(ch)
-            i += 1
-        out.append("".join(buf))
-    return "\n".join(out)
-
 
 def validate_mesh_python_ast(code: str) -> tuple[bool, str]:
     """Validate LLM-authored `mesh.py` via AST: enforce safe import allowlist, block shell/network/exec,
@@ -235,444 +178,6 @@ def validate_mesh_python_ast(code: str) -> tuple[bool, str]:
     return True, "ok"
 
 
-def parse_script(text: str) -> str:
-    """Take the script out of a model reply, fences and reasoning and all.
-
-    The owner's Step-5 is a reasoner that emits its chain of thought as ordinary
-    `content` even when instructed not to: a one-word probe answered "The user
-    wants me to rep...". A fenced block is taken when present; otherwise the
-    reply is cut at the first line that is actually a pack script, which is a
-    top-level assignment — so a reasoning preamble cannot end up inside the
-    script we hand the engine.
-    """
-    text = (text or "").strip()
-    blocks = re.findall(r"```(?:[a-zA-Z0-9_+-]*)\n(.*?)```", text, re.S)
-    if blocks:
-        script = max(blocks, key=len).strip()
-    else:
-        lines = text.splitlines()
-        start = 0
-        for i, line in enumerate(lines):
-            stripped = line.lstrip()
-            if re.match(
-                r"^\s*[A-Za-z_][A-Za-z0-9_]*\s*=\s*"
-                r"(?:assembly|assembly_2d|load|load_svg|skeleton|skeleton_2d|"
-                r"biped_rig|biped_2d|quadruped_rig|quadruped_2d|rig_from_parts|"
-                r"ragdoll_2d|car_2d|plant_2d|pack_clips|part_[a-z_]+|"
-                r"[A-Za-z_][A-Za-z0-9_]*\s*$)",
-                line,
-            ) or stripped.startswith(("assembly(", "assembly_2d(", "load(", "load_svg(", "skeleton(", "pack_clips(")):
-                start = i
-                break
-        script = "\n".join(lines[start:]).strip()
-
-    # Strip any stray unclosed/trailing markdown fence lines that break the .bd lexer.
-    script = re.sub(r"(?m)^\s*```[^\n]*$\n?", "", script).strip()
-
-    # Normalize smart quotes that small models frequently emit.
-    script = (
-        script.replace("\u201c", '"').replace("\u201d", '"')
-        .replace("\u2018", "'").replace("\u2019", "'")
-    )
-
-    # Drop trailing LLM commentary after the last DSL statement (e.g. after `| lint(...)`).
-    out_lines = script.splitlines()
-    last_code = len(out_lines)
-    for j in range(len(out_lines) - 1, -1, -1):
-        s = out_lines[j].strip()
-        if not s or s.startswith(("//", "#")):
-            continue
-        if (
-            s.startswith("|")
-            or s.endswith((")", "]", ";"))
-            or re.match(r"^[A-Za-z_][A-Za-z0-9_]*\s*=", s)
-        ):
-            last_code = j + 1
-            break
-    script = "\n".join(out_lines[:last_code]).strip()
-
-    # Deterministic small-model syntax repair outside quoted strings:
-    # - Convert leading `#`, numbered prose (`1. ...`), or bare ellipsis (`...`) into `//` comments.
-    # - Normalize Python booleans `True`/`False` into `true`/`false`.
-    # - Add leading zero on `.5` -> `0.5` AND trailing zero on `2.` -> `2.0`.
-    # - Strip stray trailing semicolons.
-    fixed_lines: list[str] = []
-    for ln in script.splitlines():
-        lstripped = ln.lstrip()
-        indent = ln[:len(ln) - len(lstripped)]
-        if lstripped.startswith("//"):
-            fixed_lines.append(ln)
-            continue
-        if lstripped.startswith("#"):
-            fixed_lines.append(indent + "//" + lstripped[1:])
-            continue
-        if re.match(r"^(?:\d+\.\s+[A-Za-z]|\.\.\.\s*$)", lstripped):
-            fixed_lines.append(indent + "// " + lstripped)
-            continue
-        parts = re.split(r'("(?:[^"\\]|\\.)*")', ln)
-        for idx in range(0, len(parts), 2):
-            seg = parts[idx]
-            seg = re.sub(r"(?<![\dA-Za-z_])\.(\d+)", r"0.\1", seg)
-            seg = re.sub(r"(?<![A-Za-z_])(\d+)\.(?!\d)", r"\1.0", seg)
-            seg = re.sub(r"\bTrue\b", "true", seg)
-            seg = re.sub(r"\bFalse\b", "false", seg)
-            parts[idx] = seg
-        rebuilt = "".join(parts)
-        if rebuilt.rstrip().endswith(";"):
-            rebuilt = rebuilt.rstrip()[:-1]
-        fixed_lines.append(rebuilt)
-    return _convert_tuple_kwarg_brackets("\n".join(fixed_lines))
-
-
-_TUPLE_KWARGS = frozenset({
-    "at", "size", "pos", "rot", "anchor", "axis", "dir", "color",
-    "scale", "range", "offset", "target", "up", "from_pos", "to_pos",
-    "bounds", "origin", "normal", "vel", "gravity",
-})
-
-
-def _convert_tuple_kwarg_brackets(src: str) -> str:
-    """Convert vector/tuple/range kwargs written with `[...]` (e.g. `at=[1, 2, 3]`) into `(...)`."""
-    out: list[str] = []
-    i = 0
-    n = len(src)
-    in_str = False
-    while i < n:
-        ch = src[i]
-        if ch == '"':
-            in_str = not in_str
-            out.append(ch)
-            i += 1
-            continue
-        if in_str:
-            out.append(ch)
-            i += 1
-            continue
-        if ch == "/" and i + 1 < n and src[i + 1] == "/":
-            nl = src.find("\n", i)
-            if nl == -1:
-                out.append(src[i:])
-                break
-            out.append(src[i:nl])
-            i = nl
-            continue
-        m = re.match(r"([A-Za-z_][A-Za-z0-9_]*)\s*=\s*\[", src[i:])
-        if m and m.group(1) in _TUPLE_KWARGS and (i == 0 or not (src[i - 1].isalnum() or src[i - 1] == "_")):
-            open_idx = i + m.end() - 1
-            depth = 1
-            j = open_idx + 1
-            q = False
-            has_nested = False
-            while j < n and depth > 0:
-                c = src[j]
-                if c == '"':
-                    q = not q
-                elif not q:
-                    if c == "/" and j + 1 < n and src[j + 1] == "/":
-                        nl = src.find("\n", j)
-                        j = n if nl == -1 else nl
-                        continue
-                    if c == "[":
-                        has_nested = True
-                        depth += 1
-                    elif c == "]":
-                        depth -= 1
-                j += 1
-            if depth == 0 and not has_nested:
-                out.append(src[i:open_idx])
-                out.append("(")
-                out.append(src[open_idx + 1 : j - 1])
-                out.append(")")
-                i = j
-                continue
-        out.append(ch)
-        i += 1
-    return "".join(out)
-
-
-def _tokenize_bd_with_lines(src: str) -> tuple[list[tuple[str, str, int]], list[str], list[str]]:
-    toks: list[tuple[str, str, int]] = []
-    errors: list[str] = []
-    lines = src.splitlines()
-    n = len(src)
-    i = 0
-    line_no = 1
-    while i < n:
-        b = src[i]
-        if b in (" ", "\t", "\r"):
-            i += 1
-        elif b == "\n":
-            toks.append(("NL", "\n", line_no))
-            line_no += 1
-            i += 1
-        elif b == ";":
-            toks.append(("SEMI", ";", line_no))
-            i += 1
-        elif b == "/" and i + 1 < n and src[i + 1] == "/":
-            i += 2
-            while i < n and src[i] != "\n":
-                i += 1
-        elif b == "#":
-            i += 1
-            while i < n and src[i] != "\n":
-                i += 1
-        elif b in ("(", ")", "[", "]", ",", "=", "|", "+", "-", "*", "/"):
-            kind = {
-                "(": "LPAREN", ")": "RPAREN", "[": "LBRACKET", "]": "RBRACKET",
-                ",": "COMMA", "=": "EQ", "|": "PIPE", "+": "PLUS", "-": "MINUS",
-                "*": "STAR", "/": "SLASH",
-            }[b]
-            toks.append((kind, b, line_no))
-            i += 1
-        elif b == '"':
-            start_line = line_no
-            i += 1
-            start = i
-            while i < n and src[i] != '"':
-                if src[i] == "\n":
-                    snip = lines[start_line - 1].strip()[:120] if 1 <= start_line <= len(lines) else ""
-                    errors.append(f"line {start_line}: unterminated string literal: {snip}")
-                    break
-                i += 1
-            if i >= n:
-                errors.append(f"line {start_line}: unterminated string literal at end of script")
-                break
-            if src[i] == '"':
-                toks.append(("STR", src[start:i], start_line))
-                i += 1
-        elif b.isdigit():
-            start = i
-            while i < n and (
-                src[i].isdigit()
-                or src[i] == "."
-                or src[i] in ("e", "E")
-                or (src[i] in ("+", "-") and i > start and src[i - 1] in ("e", "E"))
-            ):
-                i += 1
-            toks.append(("NUM", src[start:i], line_no))
-        elif b.isalpha() or b == "_":
-            start = i
-            while i < n and (src[i].isalnum() or src[i] == "_"):
-                i += 1
-            toks.append(("IDENT", src[start:i], line_no))
-        else:
-            snip = lines[line_no - 1].strip()[:120] if 1 <= line_no <= len(lines) else ""
-            errors.append(f"line {line_no}: unexpected character {b!r} in DSL: {snip}")
-            i += 1
-    toks.append(("EOF", "", max(1, line_no)))
-    return toks, errors, lines
-
-
-def diagnose_bd_syntax(src: str) -> list[str]:
-    """Mirror `crates/bonedry-core/src/dsl.rs` grammar with exact 1-based line diagnostics."""
-    toks, diags, lines = _tokenize_bd_with_lines(src or "")
-    if diags:
-        return diags[:6]
-
-    pos = 0
-    math_funcs = {"sin", "cos", "sqrt", "abs", "min", "max"}
-
-    def peek() -> tuple[str, str, int]:
-        return toks[pos] if pos < len(toks) else ("EOF", "", max(1, len(lines)))
-
-    def bump() -> tuple[str, str, int]:
-        nonlocal pos
-        t = peek()
-        if pos < len(toks):
-            pos += 1
-        return t
-
-    def skip_nls() -> None:
-        while peek()[0] == "NL":
-            bump()
-
-    def line_snippet(ln: int) -> str:
-        return lines[ln - 1].strip()[:120] if 1 <= ln <= len(lines) else ""
-
-    def parse_num_expr() -> None:
-        parse_term()
-        while peek()[0] in ("PLUS", "MINUS"):
-            bump()
-            parse_term()
-
-    def parse_term() -> None:
-        parse_factor()
-        while peek()[0] in ("STAR", "SLASH"):
-            bump()
-            parse_factor()
-
-    def parse_factor() -> None:
-        k, v, ln = bump()
-        if k in ("PLUS", "MINUS"):
-            parse_factor()
-        elif k == "NUM":
-            return
-        elif k == "LPAREN":
-            parse_num_expr()
-            nk, nv, nln = bump()
-            if nk != "RPAREN":
-                raise SyntaxError(
-                    f"line {nln}: expected ')' closing numeric expression opened at line {ln} "
-                    f"(got {nv or nk!r}): {line_snippet(ln)}"
-                )
-        elif k == "IDENT" and v == "pi":
-            return
-        elif k == "IDENT":
-            nk, nv, nln = bump()
-            if nk != "LPAREN":
-                raise SyntaxError(
-                    f"line {ln}: expected '(' after math function '{v}' "
-                    f"(got {nv or nk!r}): {line_snippet(ln)}"
-                )
-            parse_num_expr()
-            while peek()[0] == "COMMA":
-                bump()
-                parse_num_expr()
-            ck, cv, cln = bump()
-            if ck != "RPAREN":
-                raise SyntaxError(
-                    f"line {cln}: expected ')' after '{v}(...)' arguments opened at line {ln} "
-                    f"(got {cv or ck!r}): {line_snippet(ln)}"
-                )
-        else:
-            raise SyntaxError(f"line {ln}: expected numeric factor, got {v or k!r}: {line_snippet(ln)}")
-
-    def parse_value() -> None:
-        nonlocal pos
-        skip_nls()
-        k, v, ln = peek()
-        if k == "STR":
-            bump()
-        elif k == "LBRACKET":
-            bump()
-            skip_nls()
-            while peek()[0] not in ("RBRACKET", "EOF"):
-                parse_value()
-                skip_nls()
-                if peek()[0] == "COMMA":
-                    bump()
-                    skip_nls()
-                else:
-                    break
-            ck, cv, cln = bump()
-            if ck != "RBRACKET":
-                hint = (
-                    "BoneDry '[...]' lists only allow comma-separated literals/identifiers "
-                    "(e.g. pack_clips([idle])). Use '(...)' parentheses for tuples/math and never put "
-                    "'|', '=', or function calls inside '[...]'."
-                )
-                if ck == "EOF":
-                    raise SyntaxError(f"line {ln}: unclosed '[' (expected ']') opened here: {line_snippet(ln)}. {hint}")
-                raise SyntaxError(
-                    f"line {cln}: expected ']' for '[' opened at line {ln}, got {cv or ck!r} in "
-                    f"`{line_snippet(cln)}`. {hint}"
-                )
-        elif k == "LPAREN":
-            saved = pos
-            bump()
-            skip_nls()
-            parse_value()
-            skip_nls()
-            if peek()[0] == "COMMA":
-                while peek()[0] == "COMMA":
-                    bump()
-                    skip_nls()
-                    if peek()[0] == "RPAREN":
-                        break
-                    parse_value()
-                    skip_nls()
-                ck, cv, cln = bump()
-                if ck != "RPAREN":
-                    raise SyntaxError(
-                        f"line {cln}: expected ')' closing tuple opened at line {ln} "
-                        f"(got {cv or ck!r}): {line_snippet(ln)}"
-                    )
-            else:
-                pos = saved
-                parse_num_expr()
-        elif k == "IDENT" and v in ("true", "false"):
-            bump()
-        elif k == "IDENT" and (v == "pi" or v in math_funcs):
-            parse_num_expr()
-        elif k == "IDENT":
-            bump()
-        elif k in ("NUM", "MINUS", "PLUS"):
-            parse_num_expr()
-        else:
-            raise SyntaxError(f"line {ln}: unexpected token {v or k!r} in value: {line_snippet(ln)}")
-
-    def parse_arg() -> None:
-        if peek()[0] == "IDENT" and pos + 1 < len(toks) and toks[pos + 1][0] == "EQ":
-            bump()
-            bump()
-            skip_nls()
-        parse_value()
-
-    def parse_call_expr() -> None:
-        k, v, ln = bump()
-        if k != "IDENT":
-            raise SyntaxError(f"line {ln}: expected identifier, got {v or k!r}: {line_snippet(ln)}")
-        if peek()[0] == "LPAREN":
-            bump()
-            skip_nls()
-            while peek()[0] not in ("RPAREN", "EOF"):
-                try:
-                    parse_arg()
-                except SyntaxError as exc:
-                    if peek()[0] == "PIPE":
-                        raise SyntaxError(
-                            f"line {peek()[2]}: missing ')' closing call to '{v}' opened at line {ln} before '|': "
-                            f"{line_snippet(ln)}"
-                        ) from exc
-                    raise
-                skip_nls()
-                if peek()[0] == "COMMA":
-                    bump()
-                    skip_nls()
-                else:
-                    break
-            ck, cv, cln = bump()
-            if ck != "RPAREN":
-                raise SyntaxError(
-                    f"line {cln}: expected ')' closing call to '{v}' opened at line {ln} "
-                    f"(got {cv or ck!r}): {line_snippet(cln if ck != 'EOF' else ln)}"
-                )
-
-    def peek_non_nl() -> tuple[str, str, int]:
-        p = pos
-        while p < len(toks) and toks[p][0] == "NL":
-            p += 1
-        return toks[p] if p < len(toks) else ("EOF", "", max(1, len(lines)))
-
-    def parse_pipe_expr() -> None:
-        parse_call_expr()
-        while peek_non_nl()[0] == "PIPE":
-            skip_nls()
-            bump()
-            skip_nls()
-            parse_call_expr()
-
-    def parse_stmt() -> None:
-        if peek()[0] == "IDENT" and pos + 1 < len(toks) and toks[pos + 1][0] == "EQ":
-            bump()
-            bump()
-            skip_nls()
-        parse_pipe_expr()
-
-    def skip_seps() -> None:
-        while peek()[0] in ("NL", "SEMI"):
-            bump()
-
-    try:
-        skip_seps()
-        while peek()[0] != "EOF":
-            parse_stmt()
-            skip_seps()
-    except SyntaxError as exc:
-        return [str(exc)]
-    return []
-
-
 def judge_feedback(failures: list[dict], defects: list[dict] | None = None) -> str:
     lines: list[str] = []
     for f in failures:
@@ -689,126 +194,6 @@ def judge_feedback(failures: list[dict], defects: list[dict] | None = None) -> s
     if not lines:
         return "(no judge mismatches — improve silhouette, attachment, and visual craft)"
     return "\n".join(lines)
-
-
-def build_prompt(pack_text: str, manifest: dict, failures: list[dict],
-                 *, defects: list[dict] | None = None,
-                 repair_error: str | None = None, notes: list[str] | None = None,
-                 skill_lessons: str = "",
-                 part_directive: str = "") -> str:
-    required = required_tokens(manifest, pack_text)
-    parts = [
-        "Current pack script:",
-        "```",
-        pack_text,
-        "```",
-        "",
-        f"Recipe: {manifest.get('id')} (rig: {manifest.get('rig')}).",
-        "Visual judge & attachment feedback:",
-        judge_feedback(failures, defects=defects),
-    ]
-    if part_directive:
-        parts += ["", part_directive]
-    if required:
-        parts.append("Required operators you MUST keep verbatim: " + ", ".join(required))
-    if notes:
-        parts += ["", "The decision model's observations:"] + [f"- {n}" for n in notes]
-    if repair_error:
-        parts += ["", "Your previous reply was rejected by the engine with this error. "
-                      "Fix exactly that and re-emit the whole script:", repair_error]
-    craft = skill_craft_context(extra_lessons=skill_lessons, rig_family=str(manifest.get("rig") or str(manifest.get("id") or "").split("/")[0]))
-    if craft:
-        parts += ["", craft]
-    parts += ["", "Engine constraints that hold for this repo (each cost a failed run):",
-              registry_constraints()]
-    return "\n".join(parts)
-
-
-def propose(pack_text: str, manifest: dict, failures: list[dict], model: TextModel,
-            *, defects: list[dict] | None = None,
-            notes: list[str] | None = None,
-            repair_error: str | None = None,
-            skill_lessons: str = "",
-            part_directive: str = "",
-            rescue_models: list[TextModel] | None = None) -> tuple[str | None, str]:
-    """One rewrite. Returns (script_or_None, why).
-
-    The caller owns retries: it knows the engine's error, which is the only
-    feedback a repair pass can act on, and it must not spend a second model call
-    on a variant the engine would have rejected anyway.
-    """
-    import providers as _prov
-
-    required = required_tokens(manifest, pack_text)
-    fmt_pool = list(rescue_models or [model])
-    bd_hint = (
-        f"Complete valid BoneDry `.bd` script for recipe `{manifest.get('id')}`. "
-        f"Must include required operators: {required}. Keep at least 10 lines of valid `.bd` syntax."
-    )
-
-    def _validate_bd(raw_out: str) -> str | bool:
-        sc = parse_script(raw_out)
-        if len(sc.splitlines()) < 5:
-            return False
-        code_only = _strip_bd_comments(sc)
-        if any(t not in code_only for t in required):
-            return False
-        if diagnose_bd_syntax(sc):
-            return False
-        return sc
-
-    reply = ""
-    script = ""
-    rescue_note = ""
-    try:
-        reply = model.complete([
-            {"role": "system", "content": DEFAULT_SYSTEM},
-            {"role": "user", "content": build_prompt(
-                pack_text, manifest, failures, defects=defects,
-                repair_error=repair_error, notes=notes, skill_lessons=skill_lessons,
-                part_directive=part_directive)},
-        ], max_tokens=8192)
-    except ProviderError as e:
-        partial = (getattr(e, "partial_text", "") or "").strip()
-        if len(partial) >= 60:
-            rescued, _rsrc = _prov.rescue_and_format_output(
-                partial, output_kind="bonedry", schema_hint=bd_hint,
-                models=fmt_pool, exclude_model=model,
-                context_label=f"improve_bd:{manifest.get('id')}:timeout_rescue",
-                validate_fn=_validate_bd,
-            )
-            if rescued:
-                script = rescued
-                reply = rescued
-                rescue_note = f" ({_rsrc})"
-        if not reply:
-            return None, f"model unreachable: {e}"
-
-    if not script:
-        script = parse_script(reply)
-    invalid_reason = ""
-    if len(script.splitlines()) < 5:
-        invalid_reason = f"reply too short to be a pack script ({len(script.splitlines())} lines)"
-    else:
-        code_only = _strip_bd_comments(script)
-        missing = [t for t in required if t not in code_only]
-        if missing:
-            invalid_reason = f"reply dropped required operators {missing}"
-    if invalid_reason and len((reply or "").strip()) >= 60:
-        rescued, _rsrc = _prov.rescue_and_format_output(
-            reply, output_kind="bonedry", schema_hint=bd_hint,
-            models=fmt_pool, exclude_model=model,
-            context_label=f"improve_bd:{manifest.get('id')}:format_rescue",
-            validate_fn=_validate_bd,
-        )
-        if rescued:
-            script = parse_script(rescued)
-            invalid_reason = ""
-    if invalid_reason:
-        return None, invalid_reason
-    if script.strip() == pack_text.strip():
-        return None, "reply is identical to the current script"
-    return script, f"ok{rescue_note}"
 
 
 MESH_SYSTEM = """You edit Python `mesh.py` sculpting scripts built with `verify/meshkit`.
@@ -895,10 +280,11 @@ def build_mesh_prompt(mesh_text: str, pack_text: str, manifest: dict,
         mesh_text,
         "```",
         "",
-        "Companion BoneDry .bd script (read-only context for bone & socket coordinates):",
-        "```",
-        pack_text,
-        "```",
+        *(
+            ["Companion rig context:", "```", pack_text, "```"]
+            if (pack_text or "").strip()
+            else []
+        ),
         "",
         "Visual judge & attachment feedback:",
         judge_feedback(failures, defects=defects),
@@ -1157,10 +543,11 @@ def build_blueprint_prompt(blueprint_text: str, pack_text: str, manifest: dict,
         "Current blueprint (strict JSON — reply with ONLY the updated raw JSON object, no markdown fences or prose):",
         bp_display,
         "",
-        "Companion BoneDry .bd script (read-only context for bone & socket coordinates):",
-        "```",
-        pack_snippet,
-        "```",
+        *(
+            ["Companion rig context:", "```", pack_snippet, "```"]
+            if pack_snippet.strip()
+            else []
+        ),
         "",
         "Visual judge & geometric critic feedback:",
         judge_feedback(failures, defects=defects),

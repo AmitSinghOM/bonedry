@@ -193,7 +193,7 @@ def detect_local_compute() -> ComputeProfile:
     gens = _detect_local_generators(device)
     retopo = _detect_local_retopo()
     has_neural_gpu = device in ("cuda", "mps") and any(g != "local_blender_procedural" for g in gens)
-    tier = "gpu_open_weight_3d" if has_neural_gpu else ("cpu_blender_bonedry" if blender_bin else "cpu_bonedry")
+    tier = "gpu_open_weight_3d" if has_neural_gpu else ("cpu_blender_kit" if blender_bin else "cpu_kit")
     return ComputeProfile(
         device=device,
         gpu_name=gpu_name,
@@ -365,7 +365,7 @@ def _run_local_neural_runner(
         "hunyuan3d": ("AGENTRIG_HUNYUAN3D_DIR", "infer.py", "AGENTRIG_HUNYUAN3D_PYTHON", ROOT / "scripts" / "runners" / "hunyuan3d21_runner.py"),
         "step1x3d": ("AGENTRIG_STEP1X3D_DIR", "inference.py", "", None),
         "instantmesh": ("AGENTRIG_INSTANTMESH_DIR", "run.py", "", None),
-        "triposr": ("AGENTRIG_TRIPOSR_DIR", "run.py", "", None),
+        "triposr": ("AGENTRIG_TRIPOSR_DIR", "run.py", "", ROOT / "scripts" / "runners" / "triposr_fast.py"),
     }
     env_key, entry, py_env_key, fallback_runner = env_map.get(backend, ("", "", "", None))
     repo_dir = os.environ.get(env_key, "").strip() if env_key else ""
@@ -384,14 +384,25 @@ def _run_local_neural_runner(
         if script.is_file():
             cmd = [py_exe, str(script)]
             if backend == "triposr" and reference_image is not None:
-                cmd += [
-                    str(reference_image),
-                    "--output-dir", str(out_glb.parent),
-                    "--model-save-format", "glb",
-                    "--device", "cpu" if device == "cpu" else "cuda:0",
-                ]
-                if device == "cpu":
-                    cmd += ["--chunk-size", "4096", "--mc-resolution", "192"]
+                fast_runner = ROOT / "scripts" / "runners" / "triposr_fast.py"
+                if fast_runner.is_file() and (Path(repo_dir) / "tsr").is_dir():
+                    cmd = [
+                        py_exe, str(fast_runner),
+                        "--triposr-dir", str(repo_dir),
+                        "--image", str(reference_image),
+                        "--output-dir", str(out_glb.parent),
+                        "--device", "cpu" if device == "cpu" else "cuda:0",
+                        "--mc-resolution", "256" if device == "cpu" else "320",
+                    ]
+                else:
+                    cmd += [
+                        str(reference_image),
+                        "--output-dir", str(out_glb.parent),
+                        "--model-save-format", "glb",
+                        "--device", "cpu" if device == "cpu" else "cuda:0",
+                    ]
+                    if device == "cpu":
+                        cmd += ["--chunk-size", "16384", "--mc-resolution", "256"]
             else:
                 cmd += ["--device", device, "--out", str(out_glb)]
                 if reference_image is not None:
@@ -415,7 +426,7 @@ def _run_local_neural_runner(
             tail = log_txt[-1600:] if len(log_txt) > 1600 else log_txt
             return False, f"local {backend} failed rc={rc}: {tail}"
 
-    return False, f"local {backend} runner script/CLI not found; falling back to local Blender/BoneDry"
+    return False, f"local {backend} runner script/CLI not found; falling back to local Blender/agentrig-kit"
 
 
 def run_local_retopology(

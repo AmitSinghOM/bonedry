@@ -8,7 +8,7 @@ Runs the AgentRig skill's local GPU 3D pipeline on Colab T4 (or workstation/mock
   3. Runs deterministic AgentRig verification (`scene_precheck.py`, `run_pipeline.py`,
      optional headless Chromium renders + `image_metrics.py`) on each candidate.
   4. Selects the best candidate, updates `recipes/castle/v1/` (`castle_source.glb`,
-     banner spire placement in `castle.bd`, `stage_comparison.json`), and optionally
+     and `stage_comparison.json`), and optionally
      distills Stage-1/Stage-5 knowledge into `skills/state.yml` & `SKILL.md`.
 """
 
@@ -128,17 +128,13 @@ def _evaluate_candidate(
         "embedded_images": img_count,
     }
 
-    has_engine = bool(run_pipeline.find_engine())
     eval_dir = work_root / f"eval_{backend}"
     r_copy = eval_dir / "recipe"
-    if has_engine and template_recipe.is_dir():
+    if template_recipe.is_dir():
         if eval_dir.exists():
             shutil.rmtree(eval_dir, ignore_errors=True)
         shutil.copytree(template_recipe, r_copy)
         shutil.copy2(glb_path, r_copy / "castle_source.glb")
-        stats = pre.get("stats") or {}
-        if stats.get("height_m"):
-            _patch_banner_height(r_copy / "castle.bd", float(stats["height_m"]))
 
         outdir = eval_dir / "out"
         report_p = eval_dir / "verdict.json"
@@ -170,7 +166,7 @@ def _evaluate_candidate(
             except Exception as e:
                 ev["image_metrics_error"] = str(e)
     else:
-        ev["pipeline"] = {"status": "SKIPPED", "reason": "bonedry native binary not present"}
+        ev["pipeline"] = {"status": "SKIPPED", "reason": "template recipe directory not found"}
 
     ev["rank_score"] = _score_candidate(ev)
     return ev
@@ -272,7 +268,7 @@ def run_castle_pipeline(
     if winner and target_recipe is not None:
         target_recipe.mkdir(parents=True, exist_ok=True)
         if template_recipe.is_dir() and template_recipe.resolve() != target_recipe.resolve():
-            for fn in ("castle.bd", "design_spec.yml", "improve.yml", "manifest.yml", "mesh.py"):
+            for fn in ("design_spec.yml", "improve.yml", "manifest.yml", "mesh.py"):
                 src_f = template_recipe / fn
                 if src_f.is_file():
                     shutil.copy2(src_f, target_recipe / fn)
@@ -280,10 +276,7 @@ def run_castle_pipeline(
         dest_glb = target_recipe / "castle_source.glb"
         if win_glb.resolve() != dest_glb.resolve():
             shutil.copy2(win_glb, dest_glb)
-        stats = (winner.get("precheck") or {}).get("stats") or {}
-        if stats.get("height_m") and (target_recipe / "castle.bd").is_file():
-            banner_z = _patch_banner_height(target_recipe / "castle.bd", float(stats["height_m"]))
-            summary["banner_z"] = banner_z
+
         comp = {
             "status": "pass" if (winner.get("precheck") or {}).get("status") == "PASS" else "warn",
             "overall_score": winner.get("rank_score"),

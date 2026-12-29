@@ -57,7 +57,10 @@ judge:
       through verify/improve/setup_llamacpp.sh, which resolves both by API
       rather than by hard-coded URL. `verify/improve/start_llamacpp.sh`
       starts llama-server on 127.0.0.1:8080. A llama-server already running on
-      that port is used as-is.
+      that port is used as-is. When NeuralSplice (`splice up` on 127.0.0.1:18092/v1
+      or AGENTRIG_NEURALSPLICE_URL) is running and AGENTRIG_SPLIT_CLOUD_LOCAL=1 is
+      set, `cloud_local_handoff.py` routes cloud reasoning plans to the local
+      execution worker with strict zero-CoT instructions.
 
   - id: ollama_vision
     kind: openai

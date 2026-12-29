@@ -4,7 +4,6 @@ rig: direct_mesh_rigid
 mesh_blueprint: blueprint.yml
 mesh_out: build/oak_tree_mesh.glb
 mesh_tex_size: 1024
-script: oak_tree_pack.bd
 render_mode: character
 fps: 30
 clips:

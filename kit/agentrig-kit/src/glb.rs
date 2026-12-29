@@ -1,5 +1,5 @@
 use crate::blueprint::Blueprint;
-use crate::geom::{compute_tangents, MeshData};
+use crate::geom::{compute_tangents, polish_mesh_attributes, MeshData};
 use crate::pbr::BakedPbr;
 use serde::Serialize;
 use serde_json::{json, Map, Value};
@@ -34,6 +34,19 @@ pub struct SculptSummary {
 }
 
 #[derive(Debug, Clone, Serialize)]
+pub struct PolishSummary {
+    pub file: String,
+    pub out_path: String,
+    pub meshes_polished: usize,
+    pub vertices: usize,
+    pub triangles_in: usize,
+    pub triangles_out: usize,
+    pub degenerates_removed: usize,
+    pub taubin_passes: u8,
+    pub sharpen: f32,
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct GraftSummary {
     pub file: String,
     pub grafted_meshes: usize,
@@ -46,13 +59,13 @@ pub struct GraftSummary {
     pub images: usize,
 }
 
-/// Convert BoneDry RH Z-up `(x, y, z)` to glTF RH Y-up `(x, z, -y)`.
+/// Convert AgentRig RH Z-up `(x, y, z)` to glTF RH Y-up `(x, z, -y)`.
 #[inline]
 pub fn zup_to_yup(v: [f32; 3]) -> [f32; 3] {
     [v[0], v[2], -v[1]]
 }
 
-/// Convert glTF RH Y-up `(x, y, z)` back to BoneDry RH Z-up `(x, -z, y)`.
+/// Convert glTF RH Y-up `(x, y, z)` back to AgentRig RH Z-up `(x, -z, y)`.
 #[inline]
 pub fn yup_to_zup(v: [f32; 3]) -> [f32; 3] {
     [v[0], -v[2], v[1]]
@@ -1321,5 +1334,268 @@ pub fn graft_glb(source_path: &Path, target_path: &Path) -> Result<GraftSummary,
         rejected_mismatches,
         textures: src_tex_map.len(),
         images: img_count,
+    })
+}
+
+
+/// Polish all triangle mesh primitives inside `in_path` (creased Taubin smoothing, bounded
+/// dihedral sharpening, degenerate removal, seam-welded normals & MikkTSpace tangents) and
+/// write a clean GLB to `out_path` while preserving existing `COLOR_0`, `TEXCOORD_0`, materials,
+/// textures, and images.
+pub fn polish_glb(
+    in_path: &Path,
+    out_path: &Path,
+    taubin_passes: u8,
+    sharpen: f32,
+    crease_deg: Option<f32>,
+) -> Result<PolishSummary, String> {
+    let mut doc_wrap = load_glb(in_path)?;
+    let orig_bin = doc_wrap.bin.clone();
+    let orig_doc = doc_wrap.doc.clone();
+    let mut bin_buf = doc_wrap.bin;
+
+    let obj = doc_wrap
+        .doc
+        .as_object_mut()
+        .ok_or_else(|| "input GLB root JSON is not an object".to_string())?;
+    let mut bvs = obj
+        .remove("bufferViews")
+        .and_then(|v| v.as_array().cloned())
+        .unwrap_or_default();
+    let mut accs = obj
+        .remove("accessors")
+        .and_then(|v| v.as_array().cloned())
+        .unwrap_or_default();
+    let mut meshes = obj
+        .remove("meshes")
+        .and_then(|v| v.as_array().cloned())
+        .unwrap_or_default();
+
+    let align4 = |buf: &mut Vec<u8>| {
+        while buf.len() % 4 != 0 {
+            buf.push(0);
+        }
+    };
+    let push_f32_v3 = |buf: &mut Vec<u8>,
+                       bvs: &mut Vec<Value>,
+                       accs: &mut Vec<Value>,
+                       data: &[[f32; 3]],
+                       minmax: bool|
+     -> usize {
+        align4(buf);
+        let off = buf.len();
+        let mut raw = Vec::with_capacity(data.len() * 12);
+        let mut mn = [f32::INFINITY; 3];
+        let mut mx = [f32::NEG_INFINITY; 3];
+        for v in data {
+            raw.extend_from_slice(&v[0].to_le_bytes());
+            raw.extend_from_slice(&v[1].to_le_bytes());
+            raw.extend_from_slice(&v[2].to_le_bytes());
+            if minmax {
+                for k in 0..3 {
+                    if v[k] < mn[k] {
+                        mn[k] = v[k];
+                    }
+                    if v[k] > mx[k] {
+                        mx[k] = v[k];
+                    }
+                }
+            }
+        }
+        buf.extend_from_slice(&raw);
+        let bv_idx = bvs.len();
+        bvs.push(json!({
+            "buffer": 0,
+            "byteOffset": off,
+            "byteLength": raw.len(),
+            "target": 34962
+        }));
+        let mut acc = Map::new();
+        acc.insert("bufferView".into(), json!(bv_idx));
+        acc.insert("componentType".into(), json!(5126));
+        acc.insert("count".into(), json!(data.len()));
+        acc.insert("type".into(), json!("VEC3"));
+        if minmax && !data.is_empty() {
+            acc.insert("min".into(), json!([mn[0], mn[1], mn[2]]));
+            acc.insert("max".into(), json!([mx[0], mx[1], mx[2]]));
+        }
+        let idx = accs.len();
+        accs.push(Value::Object(acc));
+        idx
+    };
+    let push_f32_v4 = |buf: &mut Vec<u8>,
+                       bvs: &mut Vec<Value>,
+                       accs: &mut Vec<Value>,
+                       data: &[[f32; 4]]|
+     -> usize {
+        align4(buf);
+        let off = buf.len();
+        let mut raw = Vec::with_capacity(data.len() * 16);
+        for v in data {
+            raw.extend_from_slice(&v[0].to_le_bytes());
+            raw.extend_from_slice(&v[1].to_le_bytes());
+            raw.extend_from_slice(&v[2].to_le_bytes());
+            raw.extend_from_slice(&v[3].to_le_bytes());
+        }
+        buf.extend_from_slice(&raw);
+        let bv_idx = bvs.len();
+        bvs.push(json!({
+            "buffer": 0,
+            "byteOffset": off,
+            "byteLength": raw.len(),
+            "target": 34962
+        }));
+        let idx = accs.len();
+        accs.push(json!({
+            "bufferView": bv_idx,
+            "componentType": 5126,
+            "count": data.len(),
+            "type": "VEC4"
+        }));
+        idx
+    };
+    let push_u32_idx = |buf: &mut Vec<u8>,
+                        bvs: &mut Vec<Value>,
+                        accs: &mut Vec<Value>,
+                        data: &[u32]|
+     -> usize {
+        align4(buf);
+        let off = buf.len();
+        let mut raw = Vec::with_capacity(data.len() * 4);
+        for &ix in data {
+            raw.extend_from_slice(&ix.to_le_bytes());
+        }
+        buf.extend_from_slice(&raw);
+        let bv_idx = bvs.len();
+        bvs.push(json!({
+            "buffer": 0,
+            "byteOffset": off,
+            "byteLength": raw.len(),
+            "target": 34963
+        }));
+        let idx = accs.len();
+        accs.push(json!({
+            "bufferView": bv_idx,
+            "componentType": 5125,
+            "count": data.len(),
+            "type": "SCALAR"
+        }));
+        idx
+    };
+
+    let mut meshes_polished = 0usize;
+    let mut vertices_total = 0usize;
+    let mut triangles_in = 0usize;
+    let mut triangles_out = 0usize;
+    let mut degenerates_removed = 0usize;
+
+    for mesh in &mut meshes {
+        let Some(prims) = mesh.get_mut("primitives").and_then(|v| v.as_array_mut()) else {
+            continue;
+        };
+        for prim in prims {
+            // Skip non-triangle modes if explicitly specified (mode != 4).
+            if let Some(mode) = prim.get("mode").and_then(|v| v.as_u64()) {
+                if mode != 4 {
+                    continue;
+                }
+            }
+            let pos_acc = prim
+                .get("attributes")
+                .and_then(|a| a.get("POSITION"))
+                .and_then(|v| v.as_u64());
+            let Some(pos_acc_idx) = pos_acc else {
+                continue;
+            };
+            let (p_flat, p_comps) = read_accessor_f32(&orig_doc, &orig_bin, pos_acc_idx as usize)?;
+            if p_comps < 3 || p_flat.is_empty() {
+                continue;
+            }
+            let mut pos: Vec<[f32; 3]> = p_flat
+                .chunks_exact(p_comps)
+                .map(|c| [c[0], c[1], c[2]])
+                .collect();
+            let vcount = pos.len();
+
+            let uvs: Option<Vec<[f32; 2]>> = prim
+                .get("attributes")
+                .and_then(|a| a.get("TEXCOORD_0"))
+                .and_then(|v| v.as_u64())
+                .and_then(|ai| read_accessor_f32(&orig_doc, &orig_bin, ai as usize).ok())
+                .and_then(|(flat, comps)| {
+                    if comps >= 2 && flat.len() == vcount * comps {
+                        Some(flat.chunks_exact(comps).map(|c| [c[0], c[1]]).collect())
+                    } else {
+                        None
+                    }
+                });
+
+            let indices: Vec<u32> = if let Some(ii) = prim.get("indices").and_then(|v| v.as_u64()) {
+                let (idx_raw, _) = read_accessor_u32(&orig_doc, &orig_bin, ii as usize)?;
+                idx_raw
+            } else {
+                (0..vcount as u32).collect()
+            };
+            let tri_in = indices.len() / 3;
+            triangles_in += tri_in;
+
+            let (valid_idx, normals, tangents, deg) = polish_mesh_attributes(
+                &mut pos,
+                uvs.as_deref(),
+                &indices,
+                taubin_passes,
+                sharpen,
+                crease_deg,
+            );
+            degenerates_removed += deg;
+            triangles_out += valid_idx.len() / 3;
+            vertices_total += vcount;
+
+            let p_new = push_f32_v3(&mut bin_buf, &mut bvs, &mut accs, &pos, true);
+            let n_new = push_f32_v3(&mut bin_buf, &mut bvs, &mut accs, &normals, false);
+            let t_new = tangents.as_ref().map(|tan| push_f32_v4(&mut bin_buf, &mut bvs, &mut accs, tan));
+            let i_new = if deg > 0 || prim.get("indices").is_none() {
+                Some(push_u32_idx(&mut bin_buf, &mut bvs, &mut accs, &valid_idx))
+            } else {
+                None
+            };
+
+            if let Some(attrs) = prim.get_mut("attributes").and_then(|v| v.as_object_mut()) {
+                attrs.insert("POSITION".into(), json!(p_new));
+                attrs.insert("NORMAL".into(), json!(n_new));
+                if let Some(ti) = t_new {
+                    attrs.insert("TANGENT".into(), json!(ti));
+                }
+            }
+            if let Some(ii) = i_new {
+                if let Some(pobj) = prim.as_object_mut() {
+                    pobj.insert("indices".into(), json!(ii));
+                }
+            }
+            meshes_polished += 1;
+        }
+    }
+
+    obj.insert("meshes".into(), Value::Array(meshes));
+    obj.insert("bufferViews".into(), Value::Array(bvs));
+    obj.insert("accessors".into(), Value::Array(accs));
+    align4(&mut bin_buf);
+    obj.insert("buffers".into(), json!([{ "byteLength": bin_buf.len() }]));
+    write_glb(out_path, &doc_wrap.doc, &bin_buf, &doc_wrap.trailing)?;
+
+    let file_name = in_path
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| in_path.display().to_string());
+    Ok(PolishSummary {
+        file: file_name,
+        out_path: out_path.display().to_string(),
+        meshes_polished,
+        vertices: vertices_total,
+        triangles_in,
+        triangles_out,
+        degenerates_removed,
+        taubin_passes,
+        sharpen,
     })
 }

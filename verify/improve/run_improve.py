@@ -783,8 +783,9 @@ def improve_recipe(recipe_id: str, workdir: Path, *, rounds: int, max_variants: 
     kind, _, version = recipe_id.partition("/")
     rdir = recipe_dir(recipe_id)
     manifest = yaml.safe_load((rdir / "manifest.yml").read_text(encoding="utf-8"))
-    _bd_p = rdir / manifest.get("script", f"{version}.bd")
-    base_text = _bd_p.read_text(encoding="utf-8") if _bd_p.exists() else ""
+    _scr_rel = manifest.get("script")
+    _bd_p = (rdir / str(_scr_rel)) if _scr_rel else None
+    base_text = _bd_p.read_text(encoding="utf-8") if (_bd_p is not None and _bd_p.exists()) else ""
 
     result: dict = {"recipe": recipe_id, "variants": [], "rounds_run": 0,
                     "judge": {"provider": None, "probes": [], "spend": 0},
@@ -994,7 +995,7 @@ def improve_recipe(recipe_id: str, workdir: Path, *, rounds: int, max_variants: 
     for round_no in range(1, rounds + 1):
         result["rounds_run"] = round_no
         # Seed both grid sweeps and LLM rewrites from the best scripts found so far
-        # so Round 2+ never discards Round 1's winning .bd or mesh.py edits.
+        # so Round 2+ never discards Round 1's winning blueprint.yml or mesh.py edits.
         best_script = _script_for_variant(rdir, workdir, manifest, best_name)
         best_mesh_script = _mesh_script_for_variant(rdir, workdir, manifest, best_name)
         best_defects = _defects_for(result["variants"], best_name) or base_defects
@@ -1175,20 +1176,7 @@ def improve_recipe(recipe_id: str, workdir: Path, *, rounds: int, max_variants: 
                 if applied_mesh and merged_mesh != base_mesh_text0:
                     (merged_dir / str(mesh_rel0)).write_text(merged_mesh, encoding="utf-8")
                     applied_all.update(applied_mesh)
-            # Also splice any improved .bd components
-            script_rel_m = str(manifest.get("script") or "pack.bd")
-            cand_bd_texts: dict[str, str] = {}
-            for vn in winner_variants:
-                bp = workdir / "variants" / vn / script_rel_m
-                if bp.is_file():
-                    cand_bd_texts[vn] = bp.read_text(encoding="utf-8")
-            merged_bd, applied_bd = part_climb.merge_promoted_components(
-                base_text, cand_bd_texts, promoted_components, kind="bd",
-            )
-            if applied_bd and merged_bd != base_text:
-                (merged_dir / script_rel_m).write_text(merged_bd, encoding="utf-8")
-                for k_p, v_info in applied_bd.items():
-                    applied_all.setdefault(k_p, v_info)
+
 
             distinct_applied_variants = {str(info["variant"]) for info in applied_all.values()}
             if len(applied_all) >= 2 and len(distinct_applied_variants) >= 2:
@@ -1482,8 +1470,8 @@ def _norm_source_text(path: Path | None) -> str:
 
 def _recipe_source_fingerprint(rdir: Path, manifest: dict) -> str:
     """Stable SHA-256 over a recipe's geometry & pack sources (ignoring parts_state.json / manifest id)."""
-    script_rel = str(manifest.get("script") or "pack.bd")
-    bd_txt = _norm_source_text(rdir / script_rel)
+    script_rel = manifest.get("script")
+    bd_txt = _norm_source_text(rdir / str(script_rel)) if script_rel else ""
     mesh_rel, _ = sweep.resolve_mesh_source(manifest, rdir)
     mesh_txt = _norm_source_text(rdir / str(mesh_rel)) if mesh_rel else ""
     h = hashlib.sha256()
@@ -1778,12 +1766,14 @@ def _grid_round(rdir: Path, workdir: Path, max_variants: int, tried: set[str],
 
 
 def _script_for_variant(rdir: Path, workdir: Path, manifest: dict, name: str) -> str:
-    script_name = manifest.get("script", "pack.bd")
+    script_name = manifest.get("script")
+    if not script_name:
+        return ""
     if name != "base":
-        vpath = workdir / "variants" / name / script_name
+        vpath = workdir / "variants" / name / str(script_name)
         if vpath.exists():
             return vpath.read_text(encoding="utf-8")
-    spath = rdir / script_name
+    spath = rdir / str(script_name)
     return spath.read_text(encoding="utf-8") if spath.exists() else ""
 
 
@@ -1831,7 +1821,11 @@ def _llm_variants(rdir: Path, workdir: Path, manifest: dict, failures: list[dict
     models = prov.text_models("text", index=max(0, round_no - 1), providers_path=providers_path)
     if not models:
         return []
-    base_text = base_text_override or rdir.joinpath(manifest.get("script", "pack.bd")).read_text(encoding="utf-8")
+    _scr_rel = manifest.get("script")
+    base_text = base_text_override or (
+        rdir.joinpath(str(_scr_rel)).read_text(encoding="utf-8")
+        if _scr_rel and rdir.joinpath(str(_scr_rel)).exists() else ""
+    )
     mesh_rel, is_blueprint = sweep.resolve_mesh_source(manifest, rdir)
     mesh_text = mesh_text_override or (
         rdir.joinpath(str(mesh_rel)).read_text(encoding="utf-8")
@@ -1869,20 +1863,12 @@ def _llm_variants(rdir: Path, workdir: Path, manifest: dict, failures: list[dict
         except Exception:  # noqa: BLE001
             coord_guidance_text = ""
 
+    if not mesh_text or manifest.get("preserve_source_mesh") or manifest.get("neural_full_glb"):
+        return []
+
     def _propose_one(i: int) -> tuple[int, str, str, str | None, str]:
-        # Blueprint recipes put all geometry in blueprint.yml; focus all LLM slots there unless a socket/rig defect exists.
-        # For mesh.py recipes, keep slot 0 on .bd (rig/cloth/sockets) and dedicate ALL remaining slots (i >= 1)
-        # to surgical mesh.py geometry edits so multi-slot runs spend the majority of LLM budget on 3D mesh sculpting.
-        edit_mesh = bool(
-            mesh_text
-            and not manifest.get("preserve_source_mesh")
-            and not manifest.get("neural_full_glb")
-            and (
-                (is_blueprint and not has_rig_or_socket_defect)
-                or (i >= 1)
-            )
-        )
-        kind = ("blueprint" if is_blueprint else "mesh.py") if edit_mesh else ".bd"
+        edit_mesh = True
+        kind = "blueprint" if is_blueprint else "mesh.py"
         remote_ms = [m for m in models if getattr(m, "provider", None) and prov.judge_vision.is_remote_endpoint(m.provider.base_url)]
         local_ms = [m for m in models if getattr(m, "provider", None) and not prov.judge_vision.is_remote_endpoint(m.provider.base_url)]
         if local_ms and (not remote_ms or models[0] in local_ms):
@@ -1918,14 +1904,7 @@ def _llm_variants(rdir: Path, workdir: Path, manifest: dict, failures: list[dict
                     )
                 if script is not None:
                     return i, model.model, "mesh", script, why
-            else:
-                script, why = rw.propose(
-                    base_text, manifest, failures, model,
-                    defects=defects, notes=notes, skill_lessons=skill_lessons,
-                    part_directive=part_directive, rescue_models=models,
-                )
-                if script is not None:
-                    return i, model.model, "bd", script, why
+
             last_why = why
             low_why = str(why).lower()
             retriable_decline = any(k in low_why for k in (
@@ -1940,7 +1919,7 @@ def _llm_variants(rdir: Path, workdir: Path, manifest: dict, failures: list[dict
             if not retriable_decline:
                 break
             _log(verbose, f"[{manifest.get('id')}] {model.model} failed ({why}); rotating to next fallback model...")
-        return i, last_mid, ("mesh" if edit_mesh else "bd"), None, last_why
+        return i, last_mid, "mesh", None, last_why
 
     pool_size = min(max(1, int(workers)), n_tries)
     if pool_size <= 1:
@@ -1969,18 +1948,7 @@ def _llm_variants(rdir: Path, workdir: Path, manifest: dict, failures: list[dict
                 rdir, workdir / "variants", max_variants=1, include_axes=False,
                 base_text_override=base_text,
                 mesh_rewrites=[(name, script, changes)], skip=set())
-        else:
-            changes = [f"rewrite by {model_id}"]
-            if locked_parts and base_text:
-                script, restored = part_climb.enforce_locked_parts(
-                    base_text, script, locked_parts, kind="bd",
-                )
-                if restored:
-                    changes.append(f"preserved locked parts: {', '.join(restored)}")
-            out += sweep.build_variants(
-                rdir, workdir / "variants", max_variants=1, include_axes=False,
-                mesh_text_override=mesh_text,
-                rewrites=[(name, script, changes)], skip=set())
+
     return out
 
 
@@ -2000,71 +1968,34 @@ def _repair_llm(rdir: Path, workdir: Path, manifest: dict, failures: list[dict],
     name = f"{rejected.name}_fix"
     if name in skip:
         return None
-    if rejected.mesh_script:
-        _, is_blueprint = sweep.resolve_mesh_source(manifest, rdir)
-        offending_mesh = sweep.read_variant_mesh_script(rejected, manifest)
-        pack_text = sweep.read_variant_script(rejected, manifest)
-        proposer = rw.propose_blueprint if is_blueprint else rw.propose_mesh
-        for i in range(len(models)):
-            model = models[i % len(models)]
-            if is_blueprint:
-                code, why = rw.propose_blueprint(
-                    offending_mesh, pack_text, manifest, failures, model,
-                    defects=defects, notes=notes, repair_error=rejected.detail,
-                    skill_lessons=skill_lessons, part_directive=part_directive,
-                    rescue_models=models,
-                )
-            else:
-                code, why = proposer(
-                    offending_mesh, pack_text, manifest, failures, model,
-                    defects=defects, notes=notes, repair_error=rejected.detail,
-                    skill_lessons=skill_lessons, part_directive=part_directive,
-                    rescue_models=models,
-                )
-            if code is None:
-                continue
-            changes = [f"mesh repair of {rejected.name} by {model.model}"]
-            if locked_parts and base_mesh_text:
-                enforce_kind = "blueprint" if is_blueprint else "python"
-                code, restored = part_climb.enforce_locked_parts(
-                    base_mesh_text, code, locked_parts, kind=enforce_kind,
-                )
-                if restored:
-                    changes.append(f"preserved locked parts: {', '.join(restored)}")
-            written = sweep.build_variants(
-                rdir, workdir / "variants", max_variants=1, include_axes=False,
-                base_text_override=pack_text,
-                mesh_rewrites=[(name, code, changes)],
-                skip=set())
-            if written:
-                return written[0]
+    mesh_rel, is_blueprint = sweep.resolve_mesh_source(manifest, rdir)
+    if not (rejected.mesh_script or mesh_rel):
         return None
-
-    offending = sweep.read_variant_script(rejected, manifest)
-    bd_diags = rw.diagnose_bd_syntax(offending)
-    repair_detail = rejected.detail
-    if bd_diags:
-        repair_detail = (repair_detail or "") + "\nExact line-level DSL syntax check:\n" + "\n".join(f"- {d}" for d in bd_diags)
+    offending_mesh = sweep.read_variant_mesh_script(rejected, manifest)
+    pack_text = sweep.read_variant_script(rejected, manifest)
+    proposer = rw.propose_blueprint if is_blueprint else rw.propose_mesh
     for i in range(len(models)):
         model = models[i % len(models)]
-        script, why = rw.propose(offending, manifest, failures, model,
-                                 defects=defects, notes=notes, repair_error=repair_detail,
-                                 skill_lessons=skill_lessons, part_directive=part_directive,
-                                 rescue_models=models)
-        if script is None:
+        code, why = proposer(
+            offending_mesh, pack_text, manifest, failures, model,
+            defects=defects, notes=notes, repair_error=rejected.detail,
+            skill_lessons=skill_lessons, part_directive=part_directive,
+            rescue_models=models,
+        )
+        if code is None:
             continue
-        changes = [f"repair of {rejected.name} by {model.model}"]
-        if locked_parts and base_pack_text:
-            script, restored = part_climb.enforce_locked_parts(
-                base_pack_text, script, locked_parts, kind="bd",
+        changes = [f"mesh repair of {rejected.name} by {model.model}"]
+        if locked_parts and base_mesh_text:
+            enforce_kind = "blueprint" if is_blueprint else "python"
+            code, restored = part_climb.enforce_locked_parts(
+                base_mesh_text, code, locked_parts, kind=enforce_kind,
             )
             if restored:
                 changes.append(f"preserved locked parts: {', '.join(restored)}")
-        offending_mesh_opt = sweep.read_variant_mesh_script(rejected, manifest) or None
         written = sweep.build_variants(
             rdir, workdir / "variants", max_variants=1, include_axes=False,
-            mesh_text_override=offending_mesh_opt,
-            rewrites=[(name, script, changes)],
+            base_text_override=pack_text,
+            mesh_rewrites=[(name, code, changes)],
             skip=set())
         if written:
             return written[0]
@@ -2287,9 +2218,7 @@ def run_castle(workdir: Path, *, providers_path: Path | None = None,
         repair_models = [author_model] + [m for m in models if m is not author_model][:2]
         for attempt_idx, rmodel in enumerate(repair_models, 1):
             err = "; ".join(map(str, verdict.get("problems") or [f"gate exit {rc}"]))
-            bd_diags = rw.diagnose_bd_syntax(current_script)
-            if bd_diags:
-                err = err + "\nExact line-level DSL syntax check:\n" + "\n".join(f"- {d}" for d in bd_diags)
+
             print(f"[{kind}] gate rejected attempt {attempt_idx - 1} ({err.splitlines()[0][:140]}); "
                   f"repairing via {rmodel.model}...", flush=True)
             repaired, why_r = castle.author(
@@ -2413,8 +2342,12 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--benchmark-brief", default="",
                     help="optional custom natural-language brief for the graduation benchmark")
     ap.add_argument("--castle-out", help="write the graduation benchmark report JSON here")
+    ap.add_argument("--split-cloud-local", action="store_true",
+                    help="Delegate Cloud reasoning plans to local execution worker (llama.cpp / NeuralSplice :18092)")
     ap.add_argument("--quiet", action="store_true")
     args = ap.parse_args(argv)
+    if args.split_cloud_local:
+        os.environ["AGENTRIG_SPLIT_CLOUD_LOCAL"] = "1"
 
     import signal
     def _on_sigterm(_signum, _frame):
