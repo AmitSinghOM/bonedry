@@ -33,7 +33,7 @@ styles:
       - name: cloth_hair
         match: [cloth, fabric, sail, flag, cloak, scarf, membrane, cape, hair, mane, tuft, blanket, banner, skirt, tabard, plume, tapestry, ribbon]
         metallic: 0.0
-        roughness: 0.88
+        roughness: 0.94
         desaturate: 0.10
       - name: translucent_foliage
         match: [leaf, leaves, foliage, petal, blossom, ivy, moss, fern, hedge, canopy]
