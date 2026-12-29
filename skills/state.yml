@@ -121,7 +121,7 @@ recipes:
     judge_model: qwen3-vl-local
     score: 12
     winner: base
-run: 12
+run: 13
 skeleton_archetypes:
   creature:
     best_score: 91.0
@@ -132,7 +132,7 @@ skeleton_archetypes:
     rig_type: creature
   prop_creature:
     best_quality: 82.25
-    best_score: 11/12
+    best_score: 1/12
     clips_count: 1
     locked_parts: 0
     rig_mode: rigid
@@ -143,5 +143,5 @@ skeleton_archetypes:
     verified_recipes:
     - medussa_head/v1
     - oak_tree/v1
-stage: castle
+stage: packs
 version: 2
