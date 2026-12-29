@@ -3084,16 +3084,19 @@ def test_prepare_neural_full_glb_grounds_and_bakes_pbr_texture() -> None:
         assert rep["status"] == "ok", rep
         assert abs(rep["bounds_yup"]["min"][1]) < 1e-3, rep
         assert rep["bounds_yup"]["max"][1] >= 0.65, rep
-        assert rep["images"] == 2, rep
+        assert rep["images"] == 3, rep
         assert rep.get("normal_texture") is True, rep
+        assert rep.get("roughness_texture") is True and rep.get("occlusion_texture") is True, rep
         out_gltf, _out_bin, _ = hf.load_glb_raw(out_p)
         attrs = out_gltf["meshes"][0]["primitives"][0]["attributes"]
         assert "POSITION" in attrs and "NORMAL" in attrs and "TEXCOORD_0" in attrs and "TANGENT" in attrs, attrs
         assert "COLOR_0" not in attrs, attrs
-        assert len(out_gltf.get("images") or []) == 2, out_gltf.get("images")
+        assert len(out_gltf.get("images") or []) == 3, out_gltf.get("images")
         mat0 = out_gltf["materials"][0]
         assert mat0["pbrMetallicRoughness"]["roughnessFactor"] <= 0.6, mat0
         assert mat0.get("normalTexture", {}).get("index") == 1, mat0
+        assert mat0["pbrMetallicRoughness"].get("metallicRoughnessTexture", {}).get("index") == 2, mat0
+        assert mat0.get("occlusionTexture", {}).get("index") == 2, mat0
 
 
 def test_reference_sheet_renders_three_panel_strip_with_slate_matte() -> None:
@@ -3385,7 +3388,9 @@ def test_neural_full_high_budget_and_retry_forwarding() -> None:
 
 def test_render_fx_pipeline_presets_and_manifest_schema() -> None:
     """Verify render_fx schema, castle flagship FX, new presets, and ORM texture packing."""
+    import shutil
     import subprocess
+    import yaml
     fx_castle = bs.synthesize_render_fx("architecture", "Medieval Castle", "moat, banners, foliage")
     expected_true = (
         "cascaded_shadows",
@@ -3446,6 +3451,10 @@ def test_render_fx_pipeline_presets_and_manifest_schema() -> None:
 
 def test_prepare_neural_full_glb_bakes_orm_and_occlusion_maps() -> None:
     """Verify prepare_neural_full_glb emits baseColor, normal, metallicRoughness, and occlusion maps."""
+    try:
+        import numpy as np
+    except Exception:
+        return
     import hybrid_front as hf
     with tempfile.TemporaryDirectory() as td:
         td_p = Path(td)

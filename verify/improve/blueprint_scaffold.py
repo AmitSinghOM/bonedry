@@ -266,13 +266,13 @@ def resolve_preset_name(raw: str, *, archetype: str = "prop_creature") -> str:
         return key
     rules: tuple[tuple[tuple[str, ...], str], ...] = (
         (("emissive", "glow", "neon", "plasma", "magic", "laser", "energy", "lantern", "fire", "flame", "headlight", "taillight", "led"), "emissive_accent"),
-        (("ceramic", "porcelain", "glass", "windshield", "clearcoat", "lacquer", "enamel", "gloss", "paint", "body_paint", "eye", "gem", "crystal", "window"), "ceramic_gloss"),
-        (("fur", "pelt", "mane", "whisker", "fleece", "wool", "feather", "plume", "hair", "coat", "tabby", "calico", "tuxedo", "fluff"), "fur_coat"),
-        (("scale", "chitin", "dragon", "reptile", "carapace", "shell", "lizard", "serpent", "wyvern"), "scales_chitin"),
         (("translucent_leaf", "petal", "blossom", "sakura", "flower", "subsurface_leaf"), "translucent_leaf"),
         (("moat", "water", "pond", "river", "lagoon", "fountain_water"), "moat_water"),
         (("stained_glass", "translucent_crystal", "arcane_crystal"), "translucent_crystal"),
         (("cloth_banner", "banner", "tapestry", "pennant"), "cloth_banner"),
+        (("ceramic", "porcelain", "glass", "windshield", "clearcoat", "lacquer", "enamel", "gloss", "paint", "body_paint", "eye", "gem", "crystal", "window"), "ceramic_gloss"),
+        (("fur", "pelt", "mane", "whisker", "fleece", "wool", "feather", "plume", "hair", "coat", "tabby", "calico", "tuxedo", "fluff"), "fur_coat"),
+        (("scale", "chitin", "dragon", "reptile", "carapace", "shell", "lizard", "serpent", "wyvern"), "scales_chitin"),
         (("leaf", "leaves", "foliage", "moss", "grass", "vine", "bush", "canopy", "fern", "ivy", "plant", "hedge"), "foliage_leaf"),
         (("bone", "horn", "ivory", "claw", "hoof", "tooth", "teeth", "fang", "antler", "tusk", "beak", "skull"), "bone_horn"),
         (("brick", "terracotta", "cobble", "masonry"), "brick_masonry"),
@@ -2599,13 +2599,13 @@ def resolve_preset_name(raw: str, *, archetype: str = "prop_creature") -> str:
         return key
     rules: tuple[tuple[tuple[str, ...], str], ...] = (
         (("emissive", "glow", "neon", "plasma", "magic", "laser", "energy", "lantern", "fire", "flame", "headlight", "taillight", "led"), "emissive_accent"),
-        (("ceramic", "porcelain", "glass", "windshield", "clearcoat", "lacquer", "enamel", "gloss", "paint", "body_paint", "eye", "gem", "crystal", "window"), "ceramic_gloss"),
-        (("fur", "pelt", "mane", "whisker", "fleece", "wool", "feather", "plume", "hair", "coat", "tabby", "calico", "tuxedo", "fluff"), "fur_coat"),
-        (("scale", "chitin", "dragon", "reptile", "carapace", "shell", "lizard", "serpent", "wyvern"), "scales_chitin"),
         (("translucent_leaf", "petal", "blossom", "sakura", "flower", "subsurface_leaf"), "translucent_leaf"),
         (("moat", "water", "pond", "river", "lagoon", "fountain_water"), "moat_water"),
         (("stained_glass", "translucent_crystal", "arcane_crystal"), "translucent_crystal"),
         (("cloth_banner", "banner", "tapestry", "pennant"), "cloth_banner"),
+        (("ceramic", "porcelain", "glass", "windshield", "clearcoat", "lacquer", "enamel", "gloss", "paint", "body_paint", "eye", "gem", "crystal", "window"), "ceramic_gloss"),
+        (("fur", "pelt", "mane", "whisker", "fleece", "wool", "feather", "plume", "hair", "coat", "tabby", "calico", "tuxedo", "fluff"), "fur_coat"),
+        (("scale", "chitin", "dragon", "reptile", "carapace", "shell", "lizard", "serpent", "wyvern"), "scales_chitin"),
         (("leaf", "leaves", "foliage", "moss", "grass", "vine", "bush", "canopy", "fern", "ivy", "plant", "hedge"), "foliage_leaf"),
         (("bone", "horn", "ivory", "claw", "hoof", "tooth", "teeth", "fang", "antler", "tusk", "beak", "skull"), "bone_horn"),
         (("brick", "terracotta", "cobble", "masonry"), "brick_masonry"),
