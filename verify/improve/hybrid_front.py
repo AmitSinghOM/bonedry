@@ -1263,7 +1263,7 @@ def prepare_neural_full_glb(
                 "baseColorFactor": [1.0, 1.0, 1.0, 1.0],
                 "baseColorTexture": {"index": 0},
                 "metallicFactor": 0.03,
-                "roughnessFactor": 0.62,
+                "roughnessFactor": 0.58,
             },
             "normalTexture": {"index": 1, "scale": 0.90},
         }],
