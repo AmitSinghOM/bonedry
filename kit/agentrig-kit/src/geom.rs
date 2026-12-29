@@ -968,7 +968,10 @@ pub fn polish_mesh_attributes(
         indices: valid_idx.clone(),
     };
     if taubin_passes > 0 {
-        taubin_smooth_creased(&mut raw, taubin_passes, crease_deg);
+        // Run manifold-interior Taubin relaxation first (`crease_deg = None`) so voxel /
+        // marching-cubes stair-step facets are never misclassified as hard creases and pinned.
+        // Open boundaries (`adj.len() != 2`) remain pinned automatically.
+        taubin_smooth_creased(&mut raw, taubin_passes, None);
     }
 
     let alpha = if sharpen_strength.is_finite() {
