@@ -692,7 +692,7 @@ def main(argv: list[str]) -> int:
     mpath = Path(args.manifest)
     manifest = yaml.safe_load(mpath.read_text(encoding="utf-8"))
     rid = manifest.get("id", mpath.parent.name)
-    _cmd, engine_label = find_engine()
+    engine_label = "direct_mesh"
     report: dict = {"recipe": rid, "engine": engine_label, "checks": [], "problems": []}
 
     workdir = ROOT
