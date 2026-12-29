@@ -75,7 +75,7 @@ python3 verify/improve/skill_eval.py hillclimb --skill docs/agentrig/SKILL.md --
 <!-- AGENTRIG_SKILL_EVOLVED:START -->
 ## Evolved Cross-Asset Field Knowledge (Auto-Updated by CI)
 
-> Auto-distilled across **11** self-improvement run(s). When building **any new concept** (e.g., cowboy, samurai, astronaut, mech, creature, or architectural hero), reuse the matching **Skeleton Archetype** below and proactively satisfy every **Part-Craft Checklist** item on pass #1.
+> Auto-distilled across **12** self-improvement run(s). When building **any new concept** (e.g., cowboy, samurai, astronaut, mech, creature, or architectural hero), reuse the matching **Skeleton Archetype** below and proactively satisfy every **Part-Craft Checklist** item on pass #1.
 
 ### Proven Skeleton & Rig Archetypes (Reuse Skeleton, Swap Outer Parts)
 
@@ -96,5 +96,5 @@ python3 verify/improve/skill_eval.py hillclimb --skill docs/agentrig/SKILL.md --
 - vision judge: detail expected 'yes', got 'no'
 - vision judge: interior_room expected 'yes', got 'no'
 - no walkable doorway connecting exterior to a >=3m interior room
-- engine rejected the script: agentrig-kit sculpt failed rc=1: agentrig-kit error: invalid YAML blueprint: parts[0]: missing field `primitive` at line 58 column 3
+- engine rejected the script: agentrig-kit sculpt failed rc=1: agentrig-kit error: invalid YAML blueprint: parts[0]: missing field `primitive` at line 61 column 3
 <!-- AGENTRIG_SKILL_EVOLVED:END -->
