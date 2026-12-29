@@ -1312,3 +1312,153 @@ def prepare_neural_full_glb(
         "aligned_yaw_deg": aligned_yaw_deg,
         "bounds_yup": {"min": nmin, "max": nmax},
     }
+def _decode_png_rgb_float(raw_bytes: bytes) -> np.ndarray | None:
+    """Decode PNG bytes into (H, W, 3) float32 [0..1] RGB array."""
+    import io
+    try:
+        from PIL import Image  # type: ignore[import-not-found]
+        with Image.open(io.BytesIO(raw_bytes)) as im:
+            arr = np.asarray(im.convert("RGB"), dtype=np.float32) / 255.0
+            return arr
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def polish_neural_glb_surface(
+    src_glb: Path | str,
+    out_glb: Path | str,
+    *,
+    normal_strength: float = 2.6,
+    normal_scale: float = 0.95,
+    ao_floor: float = 0.42,
+    ao_strength: float = 0.88,
+    roughness_base: float = 0.84,
+    roughness_range: float = 0.14,
+    roughness_factor: float = 0.56,
+    metallic_factor: float = 0.03,
+    contrast_boost: float = 1.06,
+    luma_gain: float = 1.03,
+) -> dict[str, Any]:
+    """Re-bake albedo, Sobel normal, and packed ORM surface maps on an existing baked GLB without altering mesh geometry."""
+    src_p = Path(src_glb)
+    out_p = Path(out_glb)
+    gltf, bin_bytes, _ = load_glb_raw(src_p)
+    bvs = list(gltf.get("bufferViews") or [])
+    imgs = list(gltf.get("images") or [])
+    mats = list(gltf.get("materials") or [])
+    if not imgs or not mats:
+        raise ValueError(f"{src_p}: expected baked glTF with images and materials")
+
+    # Find baseColor image index (defaults to 0)
+    mat0 = dict(mats[0])
+    pbr0 = dict(mat0.get("pbrMetallicRoughness") or {})
+    texs = list(gltf.get("textures") or [])
+    alb_img_idx = 0
+    bc_tex = pbr0.get("baseColorTexture")
+    if isinstance(bc_tex, dict) and bc_tex.get("index") is not None:
+        t_idx = int(bc_tex["index"])
+        if 0 <= t_idx < len(texs) and texs[t_idx].get("source") is not None:
+            alb_img_idx = int(texs[t_idx]["source"])
+    alb_img_idx = max(0, min(len(imgs) - 1, alb_img_idx))
+    alb_bv_idx = imgs[alb_img_idx].get("bufferView")
+    if alb_bv_idx is None:
+        raise ValueError(f"{src_p}: image {alb_img_idx} lacks bufferView")
+    abv = bvs[int(alb_bv_idx)]
+    off0 = int(abv.get("byteOffset") or 0)
+    len0 = int(abv.get("byteLength") or 0)
+    alb_rgb = _decode_png_rgb_float(bin_bytes[off0 : off0 + len0])
+    if alb_rgb is None:
+        raise ValueError(f"{src_p}: failed to decode baseColor PNG")
+
+    # Apply non-destructive tonal & micro-relief calibration
+    alb_tuned = np.clip((alb_rgb - 0.5) * float(contrast_boost) + 0.5, 0.0, 1.0)
+    alb_tuned = np.clip(alb_tuned * float(luma_gain), 0.02, 0.98).astype(np.float32)
+
+    png_bytes = _encode_rgb_png(np.clip(alb_tuned * 255.0, 0, 255).astype(np.uint8))
+    nrm_png_bytes = _bake_sobel_normal_png(alb_tuned, strength=float(normal_strength))
+    luma_m = (0.299 * alb_tuned[:, :, 0] + 0.587 * alb_tuned[:, :, 1] + 0.114 * alb_tuned[:, :, 2]).astype(np.float32)
+    gx_m = np.abs(np.roll(luma_m, -1, axis=1) - np.roll(luma_m, 1, axis=1))
+    gy_m = np.abs(np.roll(luma_m, -1, axis=0) - np.roll(luma_m, 1, axis=0))
+    grad_m = np.clip(np.hypot(gx_m, gy_m) * 3.5, 0.0, 1.0)
+    ao_lo = max(0.15, min(0.90, float(ao_floor)))
+    ao_chan = np.clip(ao_lo + (1.0 - ao_lo) * (0.45 + 0.55 * luma_m) - 0.18 * grad_m, ao_lo, 1.0)
+    rough_chan = np.clip(
+        float(roughness_base) + float(roughness_range) * (1.0 - grad_m) - 0.12 * (luma_m - 0.5),
+        0.12,
+        1.0,
+    )
+    met_val = max(0.0, min(1.0, float(metallic_factor)))
+    orm_rgb = np.stack([ao_chan, rough_chan, np.full_like(ao_chan, met_val)], axis=-1)
+    orm_png_bytes = _encode_rgb_png(np.clip(orm_rgb * 255.0, 0, 255).astype(np.uint8))
+
+    # Rebuild compact buffer keeping all non-image bufferViews untouched in order, then appending 3 fresh PNGs
+    old_img_bvs = {int(im["bufferView"]) for im in imgs if im.get("bufferView") is not None}
+    new_buf = bytearray()
+    new_bvs: list[dict[str, Any]] = []
+    bv_remap: dict[int, int] = {}
+    for old_idx, bv in enumerate(bvs):
+        if old_idx in old_img_bvs:
+            continue
+        _align4_bytes(new_buf)
+        o_off = int(bv.get("byteOffset") or 0)
+        o_len = int(bv.get("byteLength") or 0)
+        n_off = len(new_buf)
+        new_buf.extend(bin_bytes[o_off : o_off + o_len])
+        nbv = dict(bv)
+        nbv["buffer"] = 0
+        nbv["byteOffset"] = n_off
+        nbv["byteLength"] = o_len
+        bv_remap[old_idx] = len(new_bvs)
+        new_bvs.append(nbv)
+
+    for acc in gltf.get("accessors") or []:
+        if "bufferView" in acc and int(acc["bufferView"]) in bv_remap:
+            acc["bufferView"] = bv_remap[int(acc["bufferView"])]
+
+    def _add_img_bv(raw_b: bytes) -> int:
+        _align4_bytes(new_buf)
+        off = len(new_buf)
+        new_buf.extend(raw_b)
+        idx = len(new_bvs)
+        new_bvs.append({"buffer": 0, "byteOffset": off, "byteLength": len(raw_b)})
+        return idx
+
+    alb_bv = _add_img_bv(png_bytes)
+    nrm_bv = _add_img_bv(nrm_png_bytes)
+    orm_bv = _add_img_bv(orm_png_bytes)
+
+    gltf["bufferViews"] = new_bvs
+    gltf["buffers"] = [{"byteLength": len(new_buf)}]
+    gltf["images"] = [
+        {"bufferView": alb_bv, "mimeType": "image/png"},
+        {"bufferView": nrm_bv, "mimeType": "image/png"},
+        {"bufferView": orm_bv, "mimeType": "image/png"},
+    ]
+    if not gltf.get("samplers"):
+        gltf["samplers"] = [{"magFilter": 9729, "minFilter": 9987, "wrapS": 33071, "wrapT": 33071}]
+    gltf["textures"] = [
+        {"sampler": 0, "source": 0},
+        {"sampler": 0, "source": 1},
+        {"sampler": 0, "source": 2},
+    ]
+    pbr0["baseColorFactor"] = [1.0, 1.0, 1.0, 1.0]
+    pbr0["baseColorTexture"] = {"index": 0}
+    pbr0["metallicFactor"] = float(met_val)
+    pbr0["roughnessFactor"] = float(max(0.08, min(1.0, roughness_factor)))
+    pbr0["metallicRoughnessTexture"] = {"index": 2}
+    mat0["pbrMetallicRoughness"] = pbr0
+    mat0["normalTexture"] = {"index": 1, "scale": float(normal_scale)}
+    mat0["occlusionTexture"] = {"index": 2, "strength": float(max(0.0, min(1.0, ao_strength)))}
+    mats[0] = mat0
+    gltf["materials"] = mats
+
+    write_glb_raw(out_p, gltf, bytes(new_buf))
+    return {
+        "status": "ok",
+        "mode": "neural_polish",
+        "out_glb": str(out_p),
+        "images": 3,
+        "normal_texture": True,
+        "roughness_texture": True,
+        "occlusion_texture": True,
+    }

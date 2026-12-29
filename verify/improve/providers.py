@@ -383,7 +383,8 @@ def choose_judge(manifest: dict, image: Path, providers: list[Provider] | None =
                 "error": "cached permanent 404/unprovisioned" if is_perm else "cached remote cooldown",
             })
             continue
-        rec = probe(p, image, question, want, timeout, retries=0)
+        probe_to = min(int(timeout), 25) if judge_vision.is_remote_endpoint(p.base_url) else timeout
+        rec = probe(p, image, question, want, probe_to, retries=0)
         if canary:
             rec["canary"] = True
         else:

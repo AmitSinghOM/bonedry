@@ -1,25 +1,139 @@
 axes_proven: []
 castle:
-  attempts: 0
-  best_score: 0
-  history: []
+  attempts: 12
+  best_score: 81
+  history:
+  - lessons:
+    - 'engine rejected the script: eval failed rc=1: error: pack_clips(): 3D clip
+      ''idle'' not found'
+    - godot measurement produced nothing — check the glb exports
+    parts: []
+    run: 2
+    score: 0
+    target: castle
+  - lessons:
+    - 'engine rejected the script: eval failed rc=1: error: expected 3-tuple (x,y,z),
+      got Str("stone")'
+    - godot measurement produced nothing — check the glb exports
+    parts: []
+    run: 3
+    score: 0
+    target: castle
+  - lessons:
+    - 'engine rejected the script: eval failed rc=1: error: part_cyl() requires r'
+    - godot measurement produced nothing — check the glb exports
+    parts: []
+    run: 4
+    score: 0
+    target: castle
+  - lessons: []
+    parts: []
+    run: 5
+    score: 0
+    target: castle
+  - lessons:
+    - 'engine rejected the script: eval failed rc=3: error: failed to read ''/__w/agentrig/agentrig/improve-run/castle/castle_mesh.glb'':
+      No such file or directory (os error 2)'
+    - godot measurement produced nothing — check the glb exports
+    parts: []
+    run: 6
+    score: 0
+    target: castle
+  - lessons: []
+    parts: []
+    run: 7
+    score: 0
+    target: castle
+  - lessons:
+    - 'engine rejected the script: eval failed rc=1: error: part_box() requires name'
+    - godot measurement produced nothing — check the glb exports
+    parts: []
+    run: 8
+    score: 0
+    target: castle
+  - lessons:
+    - 'engine rejected the script: eval failed rc=1: error: animate() requires a rig
+      input'
+    - godot measurement produced nothing — check the glb exports
+    parts: []
+    run: 9
+    score: 0
+    target: castle
+  - lessons:
+    - 'vision judge: castle_silhouette expected ''yes'', got ''no'''
+    - 'vision judge: spires expected ''yes'', got ''no'''
+    - 'vision judge: detail expected ''yes'', got ''no'''
+    - 'vision judge: interior_room expected ''yes'', got ''no'''
+    - no walkable doorway connecting exterior to a >=3m interior room
+    parts:
+    - 50 separate meshes
+    - extent 30.0x19.5x30.0 m
+    - 937 m3 interior
+    - 11.4 m headroom
+    run: 10
+    score: 81
+    target: castle
+  - lessons:
+    - 'engine rejected the script: agentrig-kit sculpt failed rc=1: agentrig-kit error:
+      invalid YAML blueprint: parts[0]: missing field `primitive` at line 58 column
+      3'
+    - godot measurement produced nothing — check the glb exports
+    parts: []
+    run: 11
+    score: 0
+    target: castle
+  - lessons:
+    - 'engine rejected the script: agentrig-kit sculpt failed rc=1: agentrig-kit error:
+      invalid YAML blueprint: parts[0]: missing field `primitive` at line 61 column
+      3'
+    - godot measurement produced nothing — check the glb exports
+    parts: []
+    run: 12
+    score: 0
+    target: castle
+  - lessons:
+    - 'engine rejected the script: agentrig-kit sculpt failed rc=1: agentrig-kit error:
+      invalid YAML blueprint: materials: invalid type: sequence, expected a map at
+      line 14 column 1'
+    - godot measurement produced nothing — check the glb exports
+    parts: []
+    run: 13
+    score: 0
+    target: castle
 eval_history: []
-lessons: []
+lessons:
+- 'engine rejected the script: eval failed rc=1: error: pack_clips(): 3D clip ''idle''
+  not found'
+- godot measurement produced nothing — check the glb exports
+- 'engine rejected the script: eval failed rc=1: error: expected 3-tuple (x,y,z),
+  got Str("stone")'
+- 'engine rejected the script: eval failed rc=1: error: part_box() requires name'
+- 'engine rejected the script: eval failed rc=3: error: failed to read ''/__w/agentrig/agentrig/improve-run/castle/castle_mesh.glb'':
+  No such file or directory (os error 2)'
+- 'engine rejected the script: eval failed rc=1: error: animate() requires a rig input'
+- 'vision judge: castle_silhouette expected ''yes'', got ''no'''
+- 'vision judge: spires expected ''yes'', got ''no'''
+- 'vision judge: detail expected ''yes'', got ''no'''
+- 'vision judge: interior_room expected ''yes'', got ''no'''
+- no walkable doorway connecting exterior to a >=3m interior room
+- 'engine rejected the script: agentrig-kit sculpt failed rc=1: agentrig-kit error:
+  invalid YAML blueprint: parts[0]: missing field `primitive` at line 61 column 3'
+- 'engine rejected the script: agentrig-kit sculpt failed rc=1: agentrig-kit error:
+  invalid YAML blueprint: materials: invalid type: sequence, expected a map at line
+  14 column 1'
 pareto_frontier: []
 part_craft_rules: {}
 promotion_log: []
 recipes:
   medussa_head/v1:
-    judge_class: local_cpu_vlm
-    judge_model: qwen3-vl-local
-    score: 1
+    score: 11
     winner: base
   oak_tree/v1:
     judge_class: local_cpu_vlm
     judge_model: qwen3-vl-local
     score: 12
     winner: base
-run: 2
+run: 13
 skeleton_archetypes:
   creature:
     best_score: 91.0
@@ -29,7 +143,7 @@ skeleton_archetypes:
     - oak_tree/v1
     rig_type: creature
   prop_creature:
-    best_quality: 62.96
+    best_quality: 82.25
     best_score: 1/12
     clips_count: 1
     locked_parts: 0
@@ -41,5 +155,5 @@ skeleton_archetypes:
     verified_recipes:
     - medussa_head/v1
     - oak_tree/v1
-stage: promote
+stage: castle
 version: 2

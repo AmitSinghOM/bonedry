@@ -3495,6 +3495,257 @@ def test_prepare_neural_full_glb_bakes_orm_and_occlusion_maps() -> None:
         assert "occlusionTexture" in mat
 
 
+
+def test_bust_head_judge_questions_and_spec_dedup() -> None:
+    """Verify bust/head subjects avoid leg/tail/wing judge questions, skip *_spec duplicates, and clean bracket truncation."""
+    import yaml
+    custom_noisy = [
+        {
+            "id": "subject_identity",
+            "view": "three_quarter",
+            "q": "Looking strictly at the 3D silhouette, is this unmistakably a recognizable Medussa head ([Reference guidance (url): front swatches #787168, #99948b] [STRICT REFERENCE FIDELITY: Match the exact silhouette, proportions, stance, primary color, and distinctive details visible in the reference image.]) rather than a plain block?",
+            "want": "yes",
+        },
+        {
+            "id": "side_profile_layout",
+            "view": "side_profile",
+            "q": "In side profile, does the Medussa head show accurate front-to-back structural proportions (distinct front/head separated from the main body, and any rear/tail extending cleanly backward rather than truncated or folded inside)?",
+            "want": "yes",
+        },
+        {
+            "id": "serpent_crown",
+            "view": "three_quarter",
+            "q": "Does the sculpted head feature coiled serpents framing the brow and temples?",
+            "want": "yes",
+        },
+    ]
+    man = bs.synthesize_manifest(
+        "Medussa head",
+        "medussa_head",
+        "prop_creature",
+        ["idle"],
+        None,
+        brief="[Reference guidance (url): front swatches #787168] [STRICT REFERENCE FIDELITY: Match stone Medusa bust] Coiled stone Medusa bust",
+        custom_questions=custom_noisy,
+        neural_full_glb="assets/neural_full.glb",
+        tri_budget=97749,
+    )
+    qs = man["judge_questions"]
+    qids = [q["id"] for q in qs]
+    assert not any(qid.endswith("_spec") for qid in qids), qids
+    assert "serpent_crown" in qids, qids
+    assert len(qids) == len(set(qids)), qids
+    joined = "\n".join(q["q"] for q in qs)
+    assert "rear/tail" not in joined.lower(), joined
+    assert "under-body leg" not in joined.lower(), joined
+    assert "limbs, wings" not in joined.lower(), joined
+    assert "[Reference guidance" not in joined and "[STRICT REFERENCE" not in joined, joined
+
+    with tempfile.TemporaryDirectory() as td:
+        mp = Path(td) / "manifest.yml"
+        legacy = dict(man)
+        legacy["judge_questions"] = custom_noisy + [
+            {"id": "subject_identity_spec", "view": "three_quarter", "q": "Looking strictly at [STRICT REFERENCE FIDELITY: truncated", "want": "yes"},
+            {"id": "ground_and_clearance", "view": "side_profile", "q": "Is the Medussa head grounded cleanly with realistic under-body leg/support clearance?", "want": "yes"},
+        ]
+        mp.write_text(yaml.safe_dump(legacy, sort_keys=False), encoding="utf-8")
+        assert bs.upgrade_resumed_manifest_questions(mp) is True
+        upgraded = yaml.safe_load(mp.read_text(encoding="utf-8"))
+        uqids = [q["id"] for q in upgraded["judge_questions"]]
+        assert not any(qid.endswith("_spec") for qid in uqids), uqids
+        assert "under-body leg" not in "\n".join(q["q"] for q in upgraded["judge_questions"]).lower()
+
+
+def test_neural_polish_variants_and_preserved_mesh_scoring() -> None:
+    """Verify neural_full_glb gets PBR polish variants, respects tri_budget in quality_score, and suppresses 1-mesh warnings."""
+    try:
+        import numpy as np
+        import yaml
+    except Exception:
+        return
+    import hybrid_front as hf
+    import run_improve as ri
+    import sweep
+
+    # 1. Unified 1-mesh high-tri sculpt respects tri_budget & skips <16 meshes defect when preserve_source_mesh=True
+    verdict = {
+        "status": "PASS",
+        "glb": {"meshes": 1, "anim_channel_count": 1, "prim_vertex_counts": [49000]},
+        "scene_metrics": {"meshes": 1, "triangles": 97749, "uv_coverage_pct": 88.0},
+    }
+    sugs_norm = ri._score_suggestions(verdict, preserve_source_mesh=False)
+    sugs_pres = ri._score_suggestions(verdict, preserve_source_mesh=True)
+    assert any(d.get("code") == "low_mesh_layering" for d in sugs_norm)
+    assert not any(d.get("code") == "low_mesh_layering" for d in sugs_pres), sugs_pres
+
+    q_without_budget = ri.quality_score(verdict, 6, 7, craftsmanship_score=85.0)
+    q_with_budget = ri.quality_score(verdict, 6, 7, craftsmanship_score=85.0, tri_budget=97749)
+    assert q_with_budget > q_without_budget and q_with_budget >= 80.0, (q_without_budget, q_with_budget)
+
+    # 2. polish_neural_glb_surface + build_neural_polish_variants produce clean re-baked GLBs + render_fx updates
+    with tempfile.TemporaryDirectory() as td:
+        rdir = Path(td) / "medussa_head" / "v1"
+        assets = rdir / "assets"
+        assets.mkdir(parents=True)
+        raw_p = Path(td) / "raw.glb"
+        baked_p = assets / "neural_full.glb"
+        pos = np.array([[0.0, 0.0, 0.2], [0.2, 0.0, 0.0], [0.0, 0.6, 0.0], [-0.2, 0.0, 0.0]], dtype=np.float32)
+        tris = np.array([[0, 1, 2], [0, 2, 3], [1, 3, 2], [0, 3, 1]], dtype=np.uint32)
+        cols = np.array([[0.7, 0.65, 0.6], [0.4, 0.38, 0.35], [0.85, 0.8, 0.75], [0.3, 0.28, 0.25]], dtype=np.float32)
+        buf = bytearray()
+        bvs, accs = [], []
+        for arr, atype, ctype in ((pos, "VEC3", 5126), (cols, "VEC3", 5126), (tris.reshape(-1), "SCALAR", 5125)):
+            raw = arr.tobytes()
+            off = len(buf)
+            buf.extend(raw)
+            bvs.append({"buffer": 0, "byteOffset": off, "byteLength": len(raw)})
+            accs.append({"bufferView": len(bvs) - 1, "componentType": ctype, "count": int(arr.shape[0]), "type": atype})
+        hf.write_glb_raw(raw_p, {
+            "asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0]}], "nodes": [{"mesh": 0}],
+            "meshes": [{"primitives": [{"attributes": {"POSITION": 0, "COLOR_0": 1}, "indices": 2}]}],
+            "accessors": accs, "bufferViews": bvs, "buffers": [{"byteLength": len(buf)}],
+        }, bytes(buf))
+        hf.prepare_neural_full_glb(raw_p, baked_p, bake_size=64)
+        man = bs.synthesize_manifest(
+            "Medussa head", "medussa_head", "prop_creature", ["idle"], None,
+            neural_full_glb="assets/neural_full.glb", tri_budget=97749,
+        )
+        (rdir / "manifest.yml").write_text(yaml.safe_dump(man, sort_keys=False), encoding="utf-8")
+        (rdir / "improve.yml").write_text("version: 1\naxes: []\n", encoding="utf-8")
+
+        vars_out = sweep.build_neural_polish_variants(rdir, Path(td) / "variants", max_variants=2)
+        assert len(vars_out) == 2, vars_out
+        v0_glb = vars_out[0].recipe_dir / "assets" / "neural_full.glb"
+        v0_gltf, _, _ = hf.load_glb_raw(v0_glb)
+        assert len(v0_gltf.get("images") or []) == 3
+        assert v0_gltf["materials"][0]["pbrMetallicRoughness"]["roughnessFactor"] <= 0.6
+        v0_man = yaml.safe_load((vars_out[0].recipe_dir / "manifest.yml").read_text(encoding="utf-8"))
+        assert v0_man["render_fx"]["rim_light"] is True
+        assert ri._recipe_source_fingerprint(rdir, man) != ri._recipe_source_fingerprint(vars_out[0].recipe_dir, v0_man)
+
+
+def test_reference_image_strict_scope_no_hardcoding() -> None:
+    """Verify ANY reference-image asset builds/judges strictly what is in the image without extra body/limb assumptions or wasted Stage-1 skeleton LLM calls."""
+    import yaml
+    import judge_vision as jv
+
+    # 1. Arbitrary subject name (no hardcoded head/bust keyword) with reference_image_file avoids body/limb/tail/wing questions
+    noisy_custom = [
+        {"id": "extra_legs", "view": "side_profile", "q": "Does the character stand upright on two legs with articulated arms and torso?", "want": "yes"},
+        {"id": "snake_hair", "view": "front", "q": "Does the sculpture preserve the coiled detail visible in the reference image?", "want": "yes"},
+    ]
+    man = bs.synthesize_manifest(
+        "Mythic Relic", "mythic_relic", "prop_creature", ["idle"], None,
+        brief="Carved stone carving matching reference image",
+        custom_questions=noisy_custom,
+        reference_image_file="ref_front.png",
+        neural_full_glb="assets/neural_full.glb",
+    )
+    q_text = "\n".join(q["q"] for q in man["judge_questions"]).lower()
+    assert "without inventing unrequested extra body parts" in q_text, q_text
+    for bad in ("two legs", "four distinct legs", "rear/tail", "limbs, wings", "torso", "fat belly"):
+        assert bad not in q_text, (bad, q_text)
+    assert any(q["id"] == "snake_hair" for q in man["judge_questions"]), man["judge_questions"]
+
+    # 2. _run_five_stage_once with neural_full_mode + reference_image skips plan_asset_skeleton() completely
+    with tempfile.TemporaryDirectory() as td:
+        tmp = Path(td)
+        rdir = tmp / "mythic_relic" / "v1"
+        (rdir / "assets").mkdir(parents=True)
+        (rdir / "assets" / "neural_full.glb").write_bytes(b"glTF" + b"\x00" * 16)
+        ref_img = rdir / "ref_front.png"
+        ref_img.write_bytes(b"png")
+
+        dummy_p = prov.Provider(id="mock_p", kind="openai", base_url="http://127.0.0.1:9999/v1", model="mock-llm")
+        dummy_m = prov.TextModel(provider=dummy_p, model="mock-llm")
+
+        orig_plan = bs.plan_asset_skeleton
+        orig_comp = bs.compare_final_against_spec
+        orig_kit = bs.find_kit_binary
+        orig_vlm = bs._inspect_reference_image_with_vlm
+        plan_calls = {"n": 0}
+        try:
+            bs._inspect_reference_image_with_vlm = lambda *_a, **_kw: ("Stone head carving only, no torso or body shown.", dummy_p)
+
+            def _forbidden_plan(*_a: Any, **_kw: Any) -> Any:
+                plan_calls["n"] += 1
+                raise AssertionError("plan_asset_skeleton must be skipped for reference_image + neural_full_mode")
+
+            bs.plan_asset_skeleton = _forbidden_plan
+            bs.find_kit_binary = lambda _r=None: None
+            bs.compare_final_against_spec = lambda *_a, **_kw: ({
+                "status": "pass",
+                "passed": 6,
+                "total": 6,
+                "overall_score": 88.0,
+                "threshold_passed": True,
+                "missed_points": [],
+                "handoff_directives": [],
+                "guidance": [],
+                "renders": [],
+            }, dummy_p)
+
+            spec, _sk, _bp, _cmp, slog, _jp = bs._run_five_stage_once(
+                "Mythic Relic", "mythic_relic", "prop_creature", rdir,
+                brief="Stone carving",
+                ordered_attempts=[dummy_m],
+                remote_ms=[dummy_m],
+                skill_lessons="",
+                providers_path=None,
+                repo_root=ROOT,
+                verify_gate=False,
+                min_overall_score=50.0,
+                judge_provider=dummy_p,
+                reference_image=ref_img,
+                explicit_reference=True,
+                neural_full_mode=True,
+            )
+            assert plan_calls["n"] == 0, plan_calls
+            assert slog["stage1_design_spec"]["mode"] == "reference_direct_bypassed_skeleton_llm", slog
+            sp_q = "\n".join(str(x.get("q") or "") for x in (spec.get("saved_points") or [])).lower()
+            assert "limbs" not in sp_q and "torso" not in sp_q, sp_q
+
+            # 3. upgrade_resumed_manifest_questions cleans stale leg/torso questions on any recipe with reference_image
+            mp = rdir / "manifest.yml"
+            mp.write_text(yaml.safe_dump({
+                "id": "mythic_relic/v1",
+                "reference_image": "ref_front.png",
+                "brief": "Stone carving matching reference image",
+                "judge_questions": [
+                    {"id": "side_profile_layout", "view": "side_profile", "q": "Does the torso connect cleanly to four distinct legs and tail?", "want": "yes"},
+                ],
+            }, sort_keys=False), encoding="utf-8")
+            assert bs.upgrade_resumed_manifest_questions(mp) is True
+            upgraded = yaml.safe_load(mp.read_text(encoding="utf-8"))
+            up_q = "\n".join(q["q"] for q in upgraded["judge_questions"]).lower()
+            assert "torso" not in up_q and "legs" not in up_q and "tail" not in up_q, up_q
+        finally:
+            bs.plan_asset_skeleton = orig_plan
+            bs.compare_final_against_spec = orig_comp
+            bs.find_kit_binary = orig_kit
+            bs._inspect_reference_image_with_vlm = orig_vlm
+
+    # 4. judge_vision.critique_visual_defects does not force rear/tail/wings/legs rules on reference_image assets
+    captured_prompts: list[str] = []
+    orig_ask = jv.ask_image
+    try:
+        jv.ask_image = lambda _img, prompt, *_a, **_kw: (captured_prompts.append(prompt) or '{"perceived_subject": "stone carving", "silhouette_match": 90, "defects": [], "guidance": [], "aesthetic_score": 8, "craftsmanship_score": 88, "summary": "solid"}')
+        with tempfile.TemporaryDirectory() as td2:
+            png = Path(td2) / "three_quarter.png"
+            png.write_bytes(b"png")
+            jv.critique_visual_defects(
+                {"id": "mythic_relic/v1", "reference_image": "ref_front.png"},
+                [png],
+                "key",
+                endpoint="https://example.invalid/v1/chat/completions",
+            )
+            assert captured_prompts, "expected ask_image call"
+            assert "rear/tail extends visibly backward" not in captured_prompts[0]
+            assert "never mark missing legs, torso" in captured_prompts[0].lower()
+    finally:
+        jv.ask_image = orig_ask
+
+
 if __name__ == "__main__":
     tests = [
         test_stage2_prompt_is_archetype_aware_without_fixed_asset_quotas,
@@ -3546,6 +3797,9 @@ if __name__ == "__main__":
         test_neural_full_high_budget_and_retry_forwarding,
         test_render_fx_pipeline_presets_and_manifest_schema,
         test_prepare_neural_full_glb_bakes_orm_and_occlusion_maps,
+        test_bust_head_judge_questions_and_spec_dedup,
+        test_neural_polish_variants_and_preserved_mesh_scoring,
+        test_reference_image_strict_scope_no_hardcoding,
     ]
     for test in tests:
         test()

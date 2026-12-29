@@ -363,7 +363,7 @@ def _blueprint_audit_defects(recipe_dir: Path | None, manifest: dict | None = No
     return out
 
 
-def _score_suggestions(verdict: dict) -> list[dict]:
+def _score_suggestions(verdict: dict, *, preserve_source_mesh: bool = False) -> list[dict]:
     """Extract every deterministic score-affecting suggestion from a gate verdict.
 
     Every item returned here maps directly to a term in `quality_score()`:
@@ -411,7 +411,7 @@ def _score_suggestions(verdict: dict) -> list[dict]:
                 "fix_hint": "increase surface detail or enable subdiv_levels=1..2 and smooth_passes=3..6 for smoother curvature",
                 "source": "score_hint",
             })
-        if 0 < meshes < 16:
+        if 0 < meshes < 16 and not preserve_source_mesh:
             out.append({
                 "part": "silhouette",
                 "severity": "minor",
@@ -884,7 +884,11 @@ def improve_recipe(recipe_id: str, workdir: Path, *, rounds: int, max_variants: 
         )
         if base_critique.get("image"):
             result["judge"]["spend"] += 1
-    base_suggestions = _merge_defects(_score_suggestions(verdict), _blueprint_audit_defects(rdir, manifest))
+    _is_preserved_mesh = bool(manifest.get("preserve_source_mesh") or manifest.get("neural_full_glb"))
+    base_suggestions = _merge_defects(
+        _score_suggestions(verdict, preserve_source_mesh=_is_preserved_mesh),
+        _blueprint_audit_defects(rdir, manifest),
+    )
     base_defects = _merge_defects(base_suggestions, list(base_critique.get("defects") or []))
     base_craft = base_critique.get("craftsmanship_score")
     base_sil = base_critique.get("silhouette_match")
@@ -918,6 +922,7 @@ def improve_recipe(recipe_id: str, workdir: Path, *, rounds: int, max_variants: 
                 craftsmanship_score=base_craft, defects=base_defects,
                 silhouette_match=base_sil,
                 reward_score=base_reward_score,
+                tri_budget=manifest.get("tri_budget"),
             ),
             "judge_status": base_judge.get("status"), "exports": [p.name for p in variant_exports(base_out)],
             "structural": _structural(verdict)}
@@ -1479,6 +1484,16 @@ def _recipe_source_fingerprint(rdir: Path, manifest: dict) -> str:
     h.update(bd_txt.encode("utf-8"))
     h.update(b"\0MESH\0")
     h.update(mesh_txt.encode("utf-8"))
+    nf_rel = manifest.get("neural_full_glb")
+    if nf_rel:
+        nf_p = rdir / str(nf_rel)
+        if nf_p.is_file():
+            h.update(b"\0NEURAL_GLB\0")
+            h.update(hashlib.sha256(nf_p.read_bytes()).digest())
+        rfx = manifest.get("render_fx")
+        if rfx:
+            h.update(b"\0RFX\0")
+            h.update(json.dumps(rfx, sort_keys=True).encode("utf-8"))
     return h.hexdigest()
 
 
@@ -1632,7 +1647,7 @@ def _run_one(variant: sweep.Variant, manifest: dict, provider, workdir: Path,
     if jrep.get("status") == "INCONCLUSIVE":
         variant.status, variant.score, variant.judge = "inconclusive", None, jrep
         rec = _record(variant, None, None, [], _structural(verdict), 0, jrep)
-        rec["quality_score"] = quality_score(verdict, None, None)
+        rec["quality_score"] = quality_score(verdict, None, None, tri_budget=manifest.get("tri_budget"))
         passed = total = None
         failures = []
     else:
@@ -1644,8 +1659,9 @@ def _run_one(variant: sweep.Variant, manifest: dict, provider, workdir: Path,
         base_sc = (base_rec or {}).get("score") or 0
         cand_craft = None
         cand_defects: list[dict] = []
+        _cand_preserved = bool(manifest.get("preserve_source_mesh") or manifest.get("neural_full_glb"))
         cand_suggestions = _merge_defects(
-            _score_suggestions(verdict),
+            _score_suggestions(verdict, preserve_source_mesh=_cand_preserved),
             _blueprint_audit_defects(variant.recipe_dir, manifest),
         )
         rec["score_suggestions"] = cand_suggestions
@@ -1711,6 +1727,7 @@ def _run_one(variant: sweep.Variant, manifest: dict, provider, workdir: Path,
             defects=q_defects,
             silhouette_match=q_sil,
             reward_score=cand_reward_score,
+            tri_budget=manifest.get("tri_budget"),
         )
         rec["judge_id"] = getattr(provider, "id", None)
         rec["judge_model"] = getattr(provider, "model", None) or "auto"
@@ -1756,13 +1773,24 @@ def _grid_round(rdir: Path, workdir: Path, max_variants: int, tried: set[str],
                                   grid=False, skip=tried,
                                   base_text_override=base_text_override,
                                   mesh_text_override=mesh_text_override)
-    if single or not grid:
+    if single:
         return single
-    # Once single-axis values are exhausted, explore pairwise/multi-axis combinations.
-    return sweep.build_variants(rdir, workdir / "variants", max_variants=max_variants,
-                                grid=True, skip=tried,
-                                base_text_override=base_text_override,
-                                mesh_text_override=mesh_text_override)
+    if grid:
+        combo = sweep.build_variants(rdir, workdir / "variants", max_variants=max_variants,
+                                     grid=True, skip=tried,
+                                     base_text_override=base_text_override,
+                                     mesh_text_override=mesh_text_override)
+        if combo:
+            return combo
+    mpath = Path(rdir) / "manifest.yml"
+    manifest = yaml.safe_load(mpath.read_text(encoding="utf-8")) if mpath.is_file() else {}
+    if isinstance(manifest, dict) and (manifest.get("preserve_source_mesh") or manifest.get("neural_full_glb")):
+        if not sweep.load_axes(rdir):
+            cap = min(max_variants, 2 if not grid else max_variants)
+            return sweep.build_neural_polish_variants(
+                rdir, workdir / "variants", max_variants=max(1, cap), skip=tried, origin="grid",
+            )
+    return []
 
 
 def _script_for_variant(rdir: Path, workdir: Path, manifest: dict, name: str) -> str:
@@ -1803,6 +1831,103 @@ def _defects_for(variants: list[dict], name: str) -> list[dict]:
     return []
 
 
+
+def _propose_neural_polish_llm_variants(
+    rdir: Path,
+    workdir: Path,
+    manifest: dict,
+    *,
+    failures: list[dict],
+    max_new: int,
+    skip: set[str],
+    notes: list[str],
+    providers_path: Path | None = None,
+    round_no: int = 1,
+    defects: list[dict] | None = None,
+    verbose: bool = True,
+    skill_lessons: str = "",
+) -> list[sweep.Variant]:
+    """Generate LLM-guided PBR material + render_fx look-dev variants for `preserve_source_mesh` neural_full_glb recipes."""
+    if not manifest.get("neural_full_glb"):
+        return []
+    models = prov.text_models("text", index=max(0, round_no - 1), providers_path=providers_path)
+    specs: list[dict] = []
+    if models:
+        m = models[0]
+        fail_txt = "; ".join(f"{f.get('id')}: {f.get('note') or f.get('got')}" for f in (failures or [])[:6]) or "none"
+        def_txt = "; ".join(f"{d.get('part')}: {d.get('issue')}" for d in (defects or [])[:5]) or "none"
+        note_txt = "; ".join(str(n)[:140] for n in (notes or [])[:4]) or "none"
+        cur_rfx = manifest.get("render_fx") or {}
+        prompt = (
+            f"You are tuning PBR texture maps (albedo contrast/luma, Sobel normal relief, cavity AO, ORM roughness) "
+            f"and Three.js render_fx for `{manifest.get('id')}` (brief: {manifest.get('brief') or manifest.get('id')}).\n"
+            f"Current render_fx: {json.dumps(cur_rfx)}\n"
+            f"Judge failures: {fail_txt}\nVisual defects: {def_txt}\nNotes: {note_txt}\n"
+            + (f"Skill lessons: {skill_lessons[:300]}\n" if skill_lessons else "")
+            + f"Propose up to {max(1, min(2, int(max_new)))} JSON look-dev variants inside "
+            '{"variants": [{"name": "llm_pbr_...", "changes": ["..."], '
+            '"polish": {"normal_strength": 3.0, "normal_scale": 1.0, "ao_floor": 0.36, "ao_strength": 0.90, '
+            '"roughness_base": 0.80, "roughness_range": 0.16, "roughness_factor": 0.54, "metallic_factor": 0.04, '
+            '"contrast_boost": 1.08, "luma_gain": 1.04}, '
+            '"render_fx": {"rim_light": true, "contact_shadows": true, "subsurface_scattering": true, "bloom": true}}]}. '
+            "Respond ONLY with strict JSON."
+        )
+        try:
+            _log(verbose, f"[{manifest.get('id')}] proposing neural PBR/FX look-dev via {m.model}...")
+            raw = m.complete(
+                [{"role": "user", "content": prompt}],
+                max_tokens=900,
+                temperature=0.35,
+                timeout=45,
+                retries=0,
+                response_format={"type": "json_object"},
+            )
+            parsed = json.loads(raw) if isinstance(raw, str) else {}
+            raw_list = parsed.get("variants") if isinstance(parsed, dict) else []
+            if isinstance(raw_list, list):
+                def _clamp(v: object, lo: float, hi: float, default: float) -> float:
+                    try:
+                        return max(lo, min(hi, float(v)))  # type: ignore[arg-type]
+                    except Exception:
+                        return default
+                for idx, item in enumerate(raw_list[:max(1, int(max_new))]):
+                    if not isinstance(item, dict):
+                        continue
+                    pol = item.get("polish") if isinstance(item.get("polish"), dict) else {}
+                    vname = re.sub(r"[^a-zA-Z0-9_-]+", "_", str(item.get("name") or f"llm_pbr_r{round_no}_{idx + 1}")).strip("_")
+                    if not vname.startswith("llm_"):
+                        vname = f"llm_{vname}"
+                    rfx_in = item.get("render_fx") if isinstance(item.get("render_fx"), dict) else {}
+                    rfx_clean = {str(k): bool(v) for k, v in rfx_in.items() if k in (
+                        "cascaded_shadows", "albedo_maps", "roughness_maps", "ao_maps", "rim_light",
+                        "bloom", "subsurface_scattering", "contact_shadows", "volumetric_fog",
+                        "screen_space_reflection", "motion_blur",
+                    )}
+                    specs.append({
+                        "name": vname,
+                        "changes": [str(c)[:80] for c in (item.get("changes") or ["llm_pbr_polish"])][:4],
+                        "polish": {
+                            "normal_strength": _clamp(pol.get("normal_strength"), 1.2, 4.5, 3.0),
+                            "normal_scale": _clamp(pol.get("normal_scale"), 0.5, 1.4, 1.0),
+                            "ao_floor": _clamp(pol.get("ao_floor"), 0.22, 0.70, 0.36),
+                            "ao_strength": _clamp(pol.get("ao_strength"), 0.4, 1.0, 0.90),
+                            "roughness_base": _clamp(pol.get("roughness_base"), 0.40, 0.95, 0.80),
+                            "roughness_range": _clamp(pol.get("roughness_range"), 0.05, 0.30, 0.16),
+                            "roughness_factor": _clamp(pol.get("roughness_factor"), 0.18, 0.95, 0.54),
+                            "metallic_factor": _clamp(pol.get("metallic_factor"), 0.0, 0.35, 0.04),
+                            "contrast_boost": _clamp(pol.get("contrast_boost"), 0.92, 1.22, 1.08),
+                            "luma_gain": _clamp(pol.get("luma_gain"), 0.88, 1.18, 1.04),
+                        },
+                        "render_fx": rfx_clean,
+                    })
+        except Exception:  # noqa: BLE001
+            specs = []
+    if not specs:
+        return []
+    return sweep.build_neural_polish_variants(
+        rdir, workdir / "variants", max_variants=max_new, skip=skip, specs=specs, origin="llm",
+    )
+
 def _llm_variants(rdir: Path, workdir: Path, manifest: dict, failures: list[dict],
                   max_new: int, skip: set[str], notes: list[str],
                   providers_path: Path | None = None,
@@ -1817,7 +1942,12 @@ def _llm_variants(rdir: Path, workdir: Path, manifest: dict, failures: list[dict
     if str(manifest.get("pipeline_mode") or "").strip().lower() == "direct_mesh" and (
         manifest.get("preserve_source_mesh") or manifest.get("neural_full_glb")
     ):
-        return []
+        return _propose_neural_polish_llm_variants(
+            rdir, workdir, manifest, failures=failures, max_new=max_new,
+            skip=skip, notes=notes, providers_path=providers_path,
+            round_no=round_no, defects=defects, verbose=verbose,
+            skill_lessons=skill_lessons,
+        )
     models = prov.text_models("text", index=max(0, round_no - 1), providers_path=providers_path)
     if not models:
         return []
