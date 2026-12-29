@@ -2342,8 +2342,12 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--benchmark-brief", default="",
                     help="optional custom natural-language brief for the graduation benchmark")
     ap.add_argument("--castle-out", help="write the graduation benchmark report JSON here")
+    ap.add_argument("--split-cloud-local", action="store_true",
+                    help="Delegate Cloud reasoning plans to local execution worker (llama.cpp / NeuralSplice :18092)")
     ap.add_argument("--quiet", action="store_true")
     args = ap.parse_args(argv)
+    if args.split_cloud_local:
+        os.environ["AGENTRIG_SPLIT_CLOUD_LOCAL"] = "1"
 
     import signal
     def _on_sigterm(_signum, _frame):

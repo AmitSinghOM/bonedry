@@ -5661,7 +5661,27 @@ def _invoke_blueprint_with_rescue(
     raw_reply = ""
     call_err = ""
     try:
-        raw_reply = _invoke_model_json(model, system_prompt, user_prompt, is_local_cpu=is_local_cpu)
+        if not is_local_cpu and providers._handoff_mod().split_cloud_local_enabled():
+            lworkers = providers.local_worker_models()
+            if lworkers:
+                def _valid_bp_json(cand_s: str) -> bool:
+                    bp_cand, _ = parse_blueprint_yaml(
+                        cand_s, name=name, archetype=archetype, min_parts=min_parts, ground_to_floor=ground_to_floor,
+                    )
+                    return bp_cand is not None
+                raw_reply, _hmeta = providers._handoff_mod().handoff_reason_then_local(
+                    planner=model,
+                    local_worker=lworkers[0],
+                    task_prompt=user_prompt,
+                    output_kind="blueprint_json",
+                    schema_hint=_BLUEPRINT_SCHEMA_HINT,
+                    planner_system=system_prompt,
+                    plan_tokens=1536,
+                    worker_tokens=3072,
+                    validate_fn=_valid_bp_json,
+                )
+        if not raw_reply:
+            raw_reply = _invoke_model_json(model, system_prompt, user_prompt, is_local_cpu=is_local_cpu)
     except providers.ProviderError as e:
         call_err = str(e)
         partial = (getattr(e, "partial_text", "") or "").strip()
@@ -9489,7 +9509,10 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--target-platform", default="", help="Optional target engine/platform (e.g. mobile, unity, ue5, godot, web)")
     ap.add_argument("--assembly-line", dest="assembly_line", action="store_true", default=None, help="Build & critic-test individual component stations in parallel before socket assembly")
     ap.add_argument("--no-assembly-line", dest="assembly_line", action="store_false", help="Disable parallel component assembly line and generate monolithically")
+    ap.add_argument("--split-cloud-local", action="store_true", help="Let Cloud models handle planning/reasoning while local LLM (llama.cpp / NeuralSplice :18092) compiles strict output")
     args = ap.parse_args(argv)
+    if args.split_cloud_local:
+        os.environ["AGENTRIG_SPLIT_CLOUD_LOCAL"] = "1"
 
     def _parse_tri_budget(raw: str | int | None) -> int | None:
         if raw is None:

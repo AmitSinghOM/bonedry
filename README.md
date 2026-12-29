@@ -11,12 +11,15 @@ AgentRig turns a text prompt or reference image into verified, engine-ready `.gl
 Depending on your hardware and input, AgentRig routes through two local paths and validates every export in headless Blender, Godot 4, Three.js, and Khronos `glTF-Validator`:
 
 1. **Image-to-3D Neural Sculpt Preservation (`neural_full_glb`):**
-   When a reference image is provided and a local open-weight backend is available (`TripoSR` on GPU/CPU, or `Hunyuan3D 2.1`, `TRELLIS.2`, `Step1X-3D`, `InstantMesh` on CUDA/MPS), `verify/improve/local_gen3d.py` + `hybrid_front.py` generate the 3D mesh, orient it to `+Y` up / `+X` front, guarantee outward triangle winding, bake non-overlapping front/back PBR textures (`512–768px`), and preserve the sculpted geometry verbatim (`preserve_source_mesh: true`) through Stage-5 verification.
+   When a reference image is provided and a local open-weight backend is available (fast CPU/GPU `TripoSR` via [`scripts/runners/triposr_fast.py`](scripts/runners/triposr_fast.py) at `mc-resolution 256`, or `Hunyuan3D 2.1`, `TRELLIS.2`, `Step1X-3D`, `InstantMesh` on CUDA/MPS), `verify/improve/local_gen3d.py` + `hybrid_front.py` generate the mesh, orient it to `+Y` up / `+X` front, run Rust `agentrig-kit polish` (seam vertex welding, outward smooth normals, Taubin denoising, Mikktspace tangents), bake front/back PBR textures (`512–768px`) plus Sobel tangent-space `normalTexture` relief, and preserve the sculpted geometry verbatim (`preserve_source_mesh: true`).
 2. **5-Stage Micro-Zone Procedural Sculpting (`pipeline_mode: direct_mesh`):**
    For vehicles, hard-surface props, botanical trees, or CPU-only fallback without neural backends, `verify/improve/blueprint_scaffold.py` + `assembly_line.py` decompose any asset into bounded spatial micro-zones (`design_spec.yml` -> `skeleton_blueprint.yml` -> `blueprint.yml`) compiled directly by the pure-Rust [`agentrig-kit`](kit/agentrig-kit/) sculptor at default **`8k` smooth detail** (`lowpoly` opt-in).
 3. **Strict Reference Fidelity & Multi-Engine Gate:**
    Explicit `--reference-image` URLs fail loudly if unfetchable (zero silent fallback). Stage 5 renders a 3-panel slate-matted strip (`[REFERENCE | FRONT | 3/4]` in `ref_vs_render.png`) alongside `<10 ms` `agentrig-kit critic`, Khronos `glTF-Validator`, SSIM/IoU pixel checks, and canary-guarded VLM judging before promoting or saving skill lessons.
-4. **Continuous Hill-Climbing & Skill Evolution:**
+4. **Cloud-Reasoner -> Local-Worker Delegation (`cloud_local_handoff.py`):**
+   Adapted from [NeuralSplice](https://github.com/joshuaswarren/neuralsplice)'s stateless `HandoffRouter`, passing `--split-cloud-local` (or `AGENTRIG_SPLIT_CLOUD_LOCAL=1`) lets cloud models handle spatial/diagnostic reasoning while local GGUF workers (`llama-server` `:8080/v1`, Ollama `:11434/v1`, or NeuralSplice `:18092/v1`) compile strict zero-CoT JSON/Python/text deliverables with deterministic validation and automatic cloud fallback.
+
+5. **Continuous Hill-Climbing & Skill Evolution:**
    Accepted recipes advance in `improve-loop` (part-by-part `0–100` scoring, auto-lock at `>=98`, `>=70.0` / `>=75%` promotion floor, rolling 3-version buffer) while [`docs/agentrig/SKILL.md`](docs/agentrig/SKILL.md) evolves against [`docs/agentrig/evals/evals.json`](docs/agentrig/evals/evals.json).
 
 ---
@@ -60,6 +63,7 @@ Open **Actions → AgentRig → Run workflow** and configure:
 - `recipe`: `auto` (existing recipes), `oak_tree/v1`, or a brand-new asset name (e.g., `Medusa Head`, `Lamborghini`)
 - `reference_image`: optional URL or path for strict reference-matched 3D reconstruction
 - `provider_mode`: `hybrid` *(NIM cloud + local `Qwen/Qwen3-VL-4B-Instruct-GGUF` fallback)*, `local_gguf` *(100% local `Qwen3-VL-4B` CPU)*, or `cloud` *(NVIDIA NIM only)*
+- `split_cloud_local`: `true` to let cloud models plan/reason while local `Qwen3-VL-4B-Instruct` compiles final strict output
 - `poly_budget`: `8k` *(default smooth detail)*, `lowpoly`, or `hero`
 
 ---
@@ -95,6 +99,7 @@ Exported `.glb` models live in [`docs/assets/models/`](docs/assets/models/) and 
 | Subcommand | Purpose |
 |---|---|
 | `agentrig-kit sculpt` | Compiles YAML/JSON blueprints (**11 primitives**: `beveled_box`, `loft`, `lathe`, `extrude_poly`, `capsule`, `sphere`, `cone`, `torus`, `sdf_blend`, `botanical_branch`, `leaf_spray`; `repeat` arrays + `mirror_y`, `crease_deg`, Hoppe/DeRose crease-aware Loop `subdiv_levels`, corner-pinned Taubin `smooth_passes`, Mikktspace tangents, **21 procedural PBR presets**) into `.glb`. |
+| `agentrig-kit polish` | Welds duplicate marching-cubes/neural seam vertices, recomputes area-weighted outward smooth normals, applies crease-aware Taubin denoising, and builds Mikktspace tangents (`glb_polish` library entrypoint). |
 | `agentrig-kit graft` | Position-verified, permutation-safe UV/tangent/PBR transfer matched by normalized mesh name + centroid/extents and spatial hash. |
 | `agentrig-kit critic` | Runs in `<10 ms` to audit finite attributes, unit normals, degenerate triangles, skinning weights, `Z=0` grounding, floating `attach_to` gaps, and symmetry; emits structured `findings[]` and `score_0_100`. |
 | `agentrig-kit schema` | Outputs a compact token-light cheat sheet (`--compact`) for LLM prompts or a full JSON Schema (`--json-schema`). |
@@ -113,11 +118,12 @@ Every recipe in [`recipes/`](recipes/) declares its manifest, structural bounds,
 
 ### 4. Local GPU/CPU 3D, Blender PBR/LOD/Auto-Rig & MCP Bridge
 
-- **Open-Weight Neural & Hybrid Routing (`verify/improve/local_gen3d.py`, `hybrid_front.py`):** Auto-detects CUDA, Apple Silicon MPS, CPU cores, Blender, and installed 3D generators (`TRELLIS.2`, `Hunyuan3D 2.1`, `Step1X-3D`, `InstantMesh`, `TripoSR` + `MeshAnything` retopology).
+- **Open-Weight Neural & Hybrid Routing (`verify/improve/local_gen3d.py`, `hybrid_front.py`, `scripts/runners/triposr_fast.py`):** Auto-detects CUDA, Apple Silicon MPS, CPU cores, Blender, and installed 3D generators (`TRELLIS.2`, `Hunyuan3D 2.1`, `Step1X-3D`, `InstantMesh`, CPU/CUDA-tuned `TripoSR` + `MeshAnything` retopology, followed by pure-Rust `agentrig-kit polish` and Sobel `normalTexture` baking).
+- **Cloud-Reasoner -> Local-Worker Split (`verify/improve/cloud_local_handoff.py`, `providers.py`):** Implements [NeuralSplice](https://github.com/joshuaswarren/neuralsplice)-style stateless planner/worker handoff (`--split-cloud-local` / `AGENTRIG_SPLIT_CLOUD_LOCAL=1`) so cloud models focus on architectural reasoning and concise step plans while local LLMs (`llama-server` `:8080/v1`, Ollama `:11434/v1`, or NeuralSplice `:18092/v1` via `AGENTRIG_NEURALSPLICE_URL`) execute strict zero-CoT instructions.
 - **Headless Blender PBR Bake, LOD0–LOD2 & Auto-Rig (`verify/blender_asset_pipeline.py`):** Smart-UV unwrap, Cycles PBR baking, triangle-budget LOD0/LOD1/LOD2 decimation, and Mixamo humanoid / quadruped / winged auto-rigging.
 - **Sandboxed Blender MCP Bridge (`verify/blender_mcp_bridge.py`):** MCP JSON-RPC 2.0 stdio server exposing `detect_local_compute`, `get_scene_info`, `process_asset_pbr_lod`, `auto_rig_mesh`, and AST-sandboxed `execute_blender_code`.
 
-> **GPU vs. CPU Output Expectations:** Learned skill constraints (`Z=0` grounding, proportions, rig structure, PBR contrast, UV coverage, triangle budgets) apply identically on GPU and CPU. A **GPU** can run heavier open-weight neural generators (`Hunyuan3D 2.1`, `TRELLIS.2`) directly, while **CPU** runners use `TripoSR` (`mc-resolution 240`) for single-image organic sculptures or pure-Rust `agentrig-kit` + headless Blender `direct_mesh` sculpting.
+> **GPU vs. CPU Output Expectations:** Learned skill constraints (`Z=0` grounding, proportions, rig structure, PBR contrast, UV coverage, triangle budgets) apply identically on GPU and CPU. A **GPU** can run heavier open-weight neural generators (`Hunyuan3D 2.1`, `TRELLIS.2`) directly, while **CPU** runners use `scripts/runners/triposr_fast.py` (`mc-resolution 256`, adaptive chunk size, intra-op thread pinning) + pure-Rust `agentrig-kit polish` + Sobel `normalTexture` micro-relief baking for crisp single-image sculptures, or pure-Rust `agentrig-kit` + headless Blender `direct_mesh` sculpting.
 
 ### 5. AgentOS (`os/`) — Experimental Bare-Metal Rust AI Unikernel
 
@@ -135,7 +141,7 @@ Crease-aware subdivision, volume-preserving Taubin smoothing (`λ=0.2863, μ=-0.
 | **Deterministic Geometry & Rig Critic** | Custom `bpy` script + cold boot (~1.3–17 s) | **`<10 ms`** (`agentrig-kit critic`: normals, skin weights, `Z=0`, sockets, symmetry) | **>100× faster pre-flight** |
 | **Sculpting Kernel & Smoothing** | Manual modifier stack (`Subsurf` + `Smooth` + `WeightedNormal`) | **11 primitives incl. `sdf_blend`, `botanical_branch`, `leaf_spray`**, `repeat` arrays, **Hoppe/DeRose crease-aware Loop subdiv & corner-pinned Taubin smoothing** (`λ=0.2863, μ=-0.3008`) + **21 baked PBR presets** | **Crisp creases + `<0.1%` drift** |
 | **LLM Authoring & Spatial Decomposition** | Monolithic prompts over unbounded `bpy` | **`~600 tokens`** (`agentrig-kit schema --compact`) + **Stage-1 micro-zone assembly** (`assembly_line.py`) + default **`8k` smooth detail** (`lowpoly` opt-in) | **Reliable for 1B–1T models** |
-| **Local GPU/CPU 3D & Auto-Rig** | Manual scripting or paid cloud APIs | **100% local GPU/CPU** (`local_gen3d.py` + `prepare_neural_full_glb` preservation + `blender_asset_pipeline.py` PBR/LOD/auto-rig + MCP bridge) | **Zero hosted 3D APIs** |
+| **Local GPU/CPU 3D & Auto-Rig** | Manual scripting or paid cloud APIs | **100% local GPU/CPU** (`local_gen3d.py` + `triposr_fast.py` `mc=256` + `agentrig-kit polish` + Sobel normal bake + `blender_asset_pipeline.py`) | **Zero hosted 3D APIs** |
 | **Downstream Parity Oracles** | Single-engine manual export | **Automated headless Blender + Godot 4 + Three.js + Khronos `glTF-Validator`** + 8-view turntable + `ref_vs_render.png` | **Multi-engine parity tested in CI** |
 | **Iterative Self-Improvement & Skill Evals** | One-shot manual edits | **Part-by-part `0–100` hill-climbing** (locks `>=98/100`), **Open Agent Skills `evals/evals.json`**, A/B retraction, Pareto frontier | **Zero silent skill regressions** |
 
@@ -190,7 +196,8 @@ python3 os/scripts/pack_and_run.py \
 | `os/` | Pure-Rust `no_std` bare-metal **AgentOS** x86_64 unikernel, GGUF engine, QEMU/KVM runner & disk debloater |
 | `recipes/` | Asset recipes (`recipes/oak_tree/v1/` baseline + `registry.yml`) |
 | `verify/` | Pipeline orchestrator (`run_pipeline.py`), `glb_validate.py`, `scene_precheck.py`, `image_metrics.py`, `blender_asset_pipeline.py`, `blender_mcp_bridge.py`, `judge_vision.py`, and test suites |
-| `verify/improve/` | Neural/hybrid routing (`local_gen3d.py`, `hybrid_front.py`), micro-zone assembly (`assembly_line.py`), surgical repair (`surgical_repair.py`), coordinate audit (`coordinate_audit.py`), rewards (`reward_models.py`), skill evals (`skill_eval.py`), and scaffolder (`blueprint_scaffold.py`, `run_improve.py`) |
+| `verify/improve/` | Neural/hybrid routing (`local_gen3d.py`, `hybrid_front.py`), Cloud->Local handoff (`cloud_local_handoff.py`), micro-zone assembly (`assembly_line.py`), surgical repair (`surgical_repair.py`), coordinate audit (`coordinate_audit.py`), rewards (`reward_models.py`), skill evals (`skill_eval.py`), and scaffolder (`blueprint_scaffold.py`, `run_improve.py`) |
+| `scripts/runners/` | Tuned local 3D model runners (`triposr_fast.py` CPU/CUDA fast TripoSR, `hunyuan3d21_runner.py`, `trellis2_runner.py`) |
 | `docs/agentrig/` | Core authoring skill (`SKILL.md`, mirrored to `.claude/skills/agentrig/SKILL.md`), progressive references, and `evals/evals.json` |
 | `docs/agentrig-video/` & `verify/video/` | Composable `agentrig-video` sub-skill for 2D/3D video production |
 | `docs/assets/` | CI-rendered showcase PNGs and exported `.glb` models |

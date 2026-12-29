@@ -78,6 +78,11 @@ on:
         required: false
         default: false
         type: boolean
+      split_cloud_local:
+        description: "Split LLM roles in hybrid mode: cloud models reason/plan, local Qwen3-VL worker compiles final strict output"
+        required: false
+        default: false
+        type: boolean
       provider_mode:
         description: "LLM/VLM backend: hybrid (Nemotron vision + Step 5 reasoning + local Qwen3-VL-4B-Instruct GGUF fallback), local_gguf (100% local Qwen3-VL-4B-Instruct GGUF), or cloud (NVIDIA NIM only)"
         required: false
@@ -274,6 +279,7 @@ jobs:
           python3 verify/test_local_gen3d_t4.py
           python3 verify/test_improve.py
           python3 verify/test_scaffold_intelligence.py
+          python3 verify/test_cloud_local_handoff.py
       - name: Surgical Stage-2 blueprint repair loop converges
         run: python verify/test_surgical_repair.py
       - name: Improve-loop ratchet (best never drops, WIP checkpoints, resume)
@@ -933,6 +939,9 @@ jobs:
           if [ "${USE_TRIPOSR_FRONT}" = "false" ]; then
             ARGS+=(--no-hybrid-front)
           fi
+          if [ "${{ inputs.split_cloud_local == true }}" = "true" ]; then
+            ARGS+=(--split-cloud-local)
+          fi
           python3 -u verify/improve/blueprint_scaffold.py "${ARGS[@]}"
           ls -la "recipes/${SCAFFOLD_RECIPE}"
       - name: Upload scaffold skill state delta (for single-writer merge in improve-promote)
@@ -1382,6 +1391,7 @@ jobs:
             --providers providers.ci.yml \
             --workdir improve-run --publish improve-out \
             --rounds "${ROUNDS_ARG}" --max-variants "${MAX_VAR_ARG}" \
+            ${{ inputs.split_cloud_local == true && '--split-cloud-local' || '' }} \
             --workers "${WORKERS}" --max-rpm "${JOB_RPM}" &
           LOOP_PID=$!
           wait "$LOOP_PID" || rc=$?

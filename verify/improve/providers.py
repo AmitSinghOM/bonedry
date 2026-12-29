@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import socket
 import subprocess
 import sys
 import threading
@@ -32,6 +33,15 @@ import judge_vision  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent.parent
 PROVIDERS_YML = Path(__file__).resolve().parent / "providers.yml"
+
+
+def _handoff_mod():
+    try:
+        import cloud_local_handoff as _h  # type: ignore
+        return _h
+    except ImportError:
+        from verify.improve import cloud_local_handoff as _h  # type: ignore
+        return _h
 
 # Substrings that mark a model as vision-capable.
 VISION_PATTERNS = (
@@ -624,8 +634,13 @@ class TextModel:
         # Give CPU-only local GGUF models ample generation time (10 min) & room for full JSON blueprints.
         eff_timeout = max(timeout, 600) if local_ep else timeout
         eff_max_tokens = min(max_tokens, 8192) if local_ep else max_tokens
+        eff_messages = messages
+        if local_ep:
+            eff_messages = _handoff_mod().apply_local_worker_instructions(
+                list(messages or []), wants_json=wants_json,
+            )
         payload = extra
-        payload.update(model=self.model, messages=messages,
+        payload.update(model=self.model, messages=eff_messages,
                        temperature=temperature, max_tokens=eff_max_tokens)
         if disable_thinking:
             ctk = dict(payload.get("chat_template_kwargs") or {}) if isinstance(payload.get("chat_template_kwargs"), dict) else {}
@@ -1054,6 +1069,73 @@ def text_models(role: str = "text", providers_path: Path | None = None,
     return models
 
 
+def _tcp_listening(base_url: str, timeout: float = 0.25) -> bool:
+    """Fast non-blocking localhost check so unconfigured local ports cost <1ms."""
+    try:
+        from urllib.parse import urlparse
+        u = urlparse(base_url)
+        host = u.hostname or "127.0.0.1"
+        port = u.port or (443 if u.scheme == "https" else 80)
+        with socket.create_connection((host, port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def local_worker_models(
+    providers_path: Path | None = None,
+    *,
+    health_probe: bool = True,
+) -> list[TextModel]:
+    """Return active local OpenAI-compatible execution workers in priority order.
+
+    Discovery order:
+      1. `AGENTRIG_NEURALSPLICE_URL` (or running NeuralSplice compositor `:18092/v1`)
+      2. Configured `local_fallback_url` (e.g. `llama-server` at `127.0.0.1:8080/v1`)
+      3. Local Ollama OpenAI endpoint (`127.0.0.1:11434/v1`) if listening
+    """
+    loaded = load_providers(providers_path)
+    cfg = loaded.get("text") or {}
+    cands: list[tuple[str, str, str]] = []
+    ns_env = str(os.environ.get("AGENTRIG_NEURALSPLICE_URL") or "").strip()
+    ns_url = (ns_env or "http://127.0.0.1:18092/v1").rstrip("/")
+    if ns_env or _tcp_listening(ns_url):
+        ns_model = str(os.environ.get("AGENTRIG_NEURALSPLICE_MODEL") or "splice").strip()
+        cands.append(("neuralsplice_worker", ns_url, ns_model))
+
+    fb_url = str(cfg.get("local_fallback_url") or "http://127.0.0.1:8080/v1").strip().rstrip("/")
+    fb_model = str(cfg.get("local_fallback_model") or "qwen3-vl-local").strip()
+    if fb_url and _tcp_listening(fb_url):
+        cands.append(("llamacpp_worker", fb_url, fb_model))
+
+    ol_url = (str(os.environ.get("AGENTRIG_OLLAMA_URL") or "http://127.0.0.1:11434").strip().rstrip("/") + "/v1")
+    if _tcp_listening(ol_url):
+        cands.append(("ollama_worker", ol_url, str(os.environ.get("AGENTRIG_OLLAMA_MODEL") or "qwen2.5:7b")))
+
+    out: list[TextModel] = []
+    seen: set[str] = set()
+    for pid, burl, mod in cands:
+        key = f"{burl}|{mod}"
+        if key in seen:
+            continue
+        seen.add(key)
+        prov = Provider(
+            id=pid,
+            kind="openai",
+            base_url=burl,
+            model=mod,
+            api_key_env=None,
+            extra_body={"chat_template_kwargs": {"enable_thinking": False, "thinking": False}},
+        )
+        tm = TextModel(prov, mod)
+        if health_probe:
+            if tm.health(timeout=15) == "ok":
+                out.append(tm)
+        else:
+            out.append(tm)
+    return out
+
+
 def _healthy_first(models: list[TextModel], *, max_probe: int = 8,
                    stop_after_ok: int = 3) -> list[TextModel]:
     """Answering models first, then unknown, then known-bad — probed in parallel."""
@@ -1258,8 +1340,13 @@ def try_deterministic_json_close(raw: str) -> str | None:
     return None
 
 
-def pick_formatter_models(models: list[Any], *, exclude_model: Any = None) -> list[Any]:
-    """Order available text models by speed/reliability for fast output rescue & completion."""
+def pick_formatter_models(
+    models: list[Any],
+    *,
+    exclude_model: Any = None,
+    prefer_local_worker: bool = False,
+) -> list[Any]:
+    """Order available text models for output rescue & Cloud->Local execution."""
     pool = list(models or [])
     with _HEALTH_LOCK:
         for gm in _ACTIVE_TEXT_MODELS:
@@ -1278,7 +1365,9 @@ def pick_formatter_models(models: list[Any], *, exclude_model: Any = None) -> li
         mid = str(getattr(m, "model", None) or getattr(m, "id", "") or "").lower()
         is_excluded = 1 if (ex_id and mid == ex_id.lower()) else 0
         prov = getattr(m, "provider", None)
-        is_local = 1 if (prov is not None and not judge_vision.is_remote_endpoint(prov.base_url)) else 0
+        is_local_bool = bool(prov is not None and not judge_vision.is_remote_endpoint(prov.base_url))
+        # When executing after Cloud reasoning (`prefer_local_worker=True`), prioritize local worker first.
+        locality_prio = (0 if is_local_bool else 1) if prefer_local_worker else (1 if is_local_bool else 0)
         is_bad = 0
         if prov is not None:
             with _HEALTH_LOCK:
@@ -1289,7 +1378,7 @@ def pick_formatter_models(models: list[Any], *, exclude_model: Any = None) -> li
             if pat in mid:
                 rank = idx
                 break
-        return (is_excluded, is_bad, is_local, rank)
+        return (is_excluded, is_bad, locality_prio, rank)
 
     ordered = sorted(models, key=_score)
     non_excluded: list[Any] = []
@@ -1316,6 +1405,7 @@ def rescue_and_format_json(
     context_label: str = "output",
     max_chars: int = 24000,
     validate_fn: Any = None,
+    prefer_local_worker: bool | None = None,
 ) -> tuple[str | None, str]:
     """Send malformed, invalid-format, or mid-stream truncated LLM output to a fast text model
     to repair syntax and complete the JSON cleanly so partial work is never wasted.
@@ -1341,7 +1431,8 @@ def rescue_and_format_json(
         tail = snippet[-int(max_chars * 0.68) :]
         snippet = head + "\n... [middle truncated for length] ...\n" + tail
 
-    formatters = pick_formatter_models(models, exclude_model=exclude_model)
+    use_local = _handoff_mod().split_cloud_local_enabled() if prefer_local_worker is None else bool(prefer_local_worker)
+    formatters = pick_formatter_models(models, exclude_model=exclude_model, prefer_local_worker=use_local)
     user_prompt = (
         f"Context: {context_label}\n"
         f"Target JSON schema requirements:\n{schema_hint}\n\n"
@@ -1351,15 +1442,20 @@ def rescue_and_format_json(
         "<<<RAW_OUTPUT_END>>>\n\n"
         "Return ONLY the repaired, completed, valid raw JSON object."
     )
-    msgs = [
-        {"role": "system", "content": JSON_FORMAT_RESCUE_SYSTEM},
-        {"role": "user", "content": user_prompt},
-    ]
     last_err = "no formatter models available"
     for fmt_model in formatters[:2]:
         mname = str(getattr(fmt_model, "model", None) or getattr(fmt_model, "id", "formatter"))
         prov = getattr(fmt_model, "provider", None)
         is_local = bool(prov is not None and not judge_vision.is_remote_endpoint(prov.base_url))
+        sys_txt = (
+            _handoff_mod().build_local_worker_system("json", schema_hint=schema_hint)
+            if is_local
+            else JSON_FORMAT_RESCUE_SYSTEM
+        )
+        msgs = [
+            {"role": "system", "content": sys_txt},
+            {"role": "user", "content": user_prompt},
+        ]
         eff_tokens = 3072 if is_local else 12288
         print(f"[rescue:{context_label}] formatting & completing {len(snippet)} chars of raw/partial output via {mname}...")
         try:
@@ -1424,6 +1520,7 @@ def rescue_and_format_output(
     context_label: str = "output",
     max_chars: int = 24000,
     validate_fn: Any = None,
+    prefer_local_worker: bool | None = None,
 ) -> tuple[str | None, str]:
     """Universal partial/malformed LLM output rescue across ALL AgentRig workflows.
 
@@ -1442,6 +1539,7 @@ def rescue_and_format_output(
             context_label=context_label,
             max_chars=max_chars,
             validate_fn=validate_fn,
+            prefer_local_worker=prefer_local_worker,
         )
 
     snippet = (raw_text or "").strip()
@@ -1452,7 +1550,8 @@ def rescue_and_format_output(
         tail = snippet[-int(max_chars * 0.68) :]
         snippet = head + "\n... [middle truncated for length] ...\n" + tail
 
-    formatters = pick_formatter_models(list(models or []), exclude_model=exclude_model)
+    use_local = _handoff_mod().split_cloud_local_enabled() if prefer_local_worker is None else bool(prefer_local_worker)
+    formatters = pick_formatter_models(list(models or []), exclude_model=exclude_model, prefer_local_worker=use_local)
     if not formatters:
         return None, "no formatter models available"
 
@@ -1470,16 +1569,17 @@ def rescue_and_format_output(
         + "<<<RAW_OUTPUT_END>>>\n\n"
         + f"Return ONLY the repaired, completed {kind} output."
     )
-    msgs = [
-        {"role": "system", "content": sys_prompt},
-        {"role": "user", "content": user_prompt},
-    ]
 
     last_err = "no formatter succeeded"
     for fmt_model in formatters[:2]:
         mname = str(getattr(fmt_model, "model", None) or getattr(fmt_model, "id", "formatter"))
         prov = getattr(fmt_model, "provider", None)
         is_local = bool(prov is not None and not judge_vision.is_remote_endpoint(prov.base_url))
+        eff_sys = _handoff_mod().build_local_worker_system(kind, schema_hint=schema_hint) if is_local else sys_prompt
+        msgs = [
+            {"role": "system", "content": eff_sys},
+            {"role": "user", "content": user_prompt},
+        ]
         eff_tokens = 3072 if is_local else 8192
         print(f"[rescue:{context_label}] formatting & completing {len(snippet)} chars ({kind}) via {mname}...", flush=True)
         try:
