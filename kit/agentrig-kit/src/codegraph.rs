@@ -114,7 +114,7 @@ fn rel_posix(root: &Path, path: &Path) -> String {
     rel.to_string_lossy().replace('\\', "/")
 }
 
-fn collect_files(_root: &Path, cur: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
+fn collect_files(cur: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
     let rd = fs::read_dir(cur).map_err(|e| format!("read_dir {}: {}", cur.display(), e))?;
     let mut entries: Vec<PathBuf> = rd.filter_map(|r| r.ok().map(|e| e.path())).collect();
     entries.sort();
@@ -122,7 +122,7 @@ fn collect_files(_root: &Path, cur: &Path, out: &mut Vec<PathBuf>) -> Result<(),
         let fname = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
         if p.is_dir() {
             if !should_skip_dir(fname) {
-                collect_files(root, &p, out)?;
+                collect_files(&p, out)?;
             }
         } else if p.is_file() && detect_lang(&p).is_some() {
             out.push(p);
@@ -492,7 +492,7 @@ fn resolve_edges(files: &[FileNode]) -> Vec<DepEdge> {
 
 pub fn build_index(root: &Path) -> Result<GraphIndex, String> {
     let mut paths = Vec::new();
-    collect_files(root, root, &mut paths)?;
+    collect_files(root, &mut paths)?;
 
     let mut files: Vec<FileNode> = Vec::with_capacity(paths.len());
     let mut lang_counts: BTreeMap<String, (usize, usize)> = BTreeMap::new();
