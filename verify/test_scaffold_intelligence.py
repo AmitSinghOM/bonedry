@@ -3301,7 +3301,7 @@ def test_assembly_line_swaps_inverted_supercar_rx_ry() -> None:
             ],
         }],
     }
-    al._repair_station_ant_mistakes(station, bp, name="Lamborghini", archetype="vehicle", brief="low-slung supercar")
+    al._repair_station_ant_mistakes(station, bp, name="Lamborghini", archetype="vehicle", brief="low-slung supercar", auto_fix_rx_ry=True)
     st0 = bp["parts"][0]["stations"][0]
     assert st0["rx"] <= 0.38 and st0["ry"] >= 0.70, f"expected rx/ry swap, got {bp['parts'][0]['stations']}"
 

@@ -903,6 +903,7 @@ def _repair_station_ant_mistakes(
     name: str,
     archetype: str,
     brief: str = "",
+    auto_fix_rx_ry: bool = False,
 ) -> None:
     """Deterministically fix common small-model mistakes inside a single station before critic check."""
     _filter_station_foreign_parts(station, bp, archetype=archetype)
@@ -1418,7 +1419,8 @@ def _repair_station_ant_mistakes(
                         p["rot"] = [0.0, 90.0, 0.0]
                 rot_v = [bs._as_float(v, 0.0) for v in (p.get("rot") or [0.0, 0.0, 0.0])[:3]]
                 if (
-                    bs._is_sports_car_subject(name, brief)
+                    auto_fix_rx_ry
+                    and bs._is_sports_car_subject(name, brief)
                     and 70.0 <= abs(rot_v[1]) <= 110.0
                     and abs(rot_v[0]) < 25.0
                     and isinstance(p.get("stations"), list)
@@ -1472,13 +1474,14 @@ def _validate_station_blueprint(
     kit_bin: Path | None,
     brief: str = "",
     tri_budget: int | None = None,
+    auto_fix_rx_ry: bool = False,
 ) -> tuple[bool, str, dict[str, Any], dict[str, Any]]:
     """Normalize + run isolated structural checks + run isolated `agentrig-kit critic` on one station."""
     _tz = station.get("target_z") or [0.0, 1.0]
     _ground_station = bs._as_float(_tz[0], 0.0) <= 0.05
     norm = bs.normalize_blueprint_dict(raw_bp, name=name, archetype=archetype, ground_to_floor=_ground_station)
     _filter_station_foreign_parts(station, norm, archetype=archetype)
-    _repair_station_ant_mistakes(station, norm, name=name, archetype=archetype, brief=brief)
+    _repair_station_ant_mistakes(station, norm, name=name, archetype=archetype, brief=brief, auto_fix_rx_ry=auto_fix_rx_ry)
     norm = bs.normalize_blueprint_dict(norm, name=name, archetype=archetype, ground_to_floor=_ground_station)
     parts = [p for p in (norm.get("parts") or []) if isinstance(p, dict)]
     if not parts:
@@ -1819,7 +1822,7 @@ def _run_station_worker(
             continue
         ok, vmsg, norm_bp, critic_meta = _validate_station_blueprint(
             station, sbp, name=name, archetype=archetype, kit_bin=kit_bin,
-            brief=brief, tri_budget=tri_budget,
+            brief=brief, tri_budget=tri_budget, auto_fix_rx_ry=(attempt >= 1),
         )
         if norm_bp.get("parts"):
             best_bp = norm_bp
