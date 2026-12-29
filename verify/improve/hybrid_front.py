@@ -518,7 +518,6 @@ def extract_front_focal_mesh(
     tan_acc = add_arr(tan_y, "VEC4", 5126, 34962)
     idx_acc = add_arr(flat_idx, "SCALAR", 5125, 34963)
     img_bv = add_bytes(png_bytes)
-    nrm_img_bv = add_bytes(nrm_png_bytes)
 
     gltf: dict[str, Any] = {
         "asset": {"version": "2.0", "generator": "agentrig-hybrid-front"},
@@ -1074,6 +1073,7 @@ def prepare_neural_full_glb(
     tan_acc = add_arr(tan, "VEC4", 5126, 34962)
     idx_acc = add_arr(flat_idx, "SCALAR", 5125, 34963)
     img_bv = add_bytes(png_bytes)
+    nrm_img_bv = add_bytes(nrm_png_bytes)
 
     out_gltf: dict[str, Any] = {
         "asset": {"version": "2.0", "generator": "agentrig-neural-full"},
