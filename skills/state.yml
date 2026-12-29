@@ -1,7 +1,7 @@
 axes_proven: []
 castle:
-  attempts: 8
-  best_score: 0
+  attempts: 9
+  best_score: 81
   history:
   - lessons:
     - 'engine rejected the script: eval failed rc=1: error: pack_clips(): 3D clip
@@ -59,6 +59,20 @@ castle:
     run: 9
     score: 0
     target: castle
+  - lessons:
+    - 'vision judge: castle_silhouette expected ''yes'', got ''no'''
+    - 'vision judge: spires expected ''yes'', got ''no'''
+    - 'vision judge: detail expected ''yes'', got ''no'''
+    - 'vision judge: interior_room expected ''yes'', got ''no'''
+    - no walkable doorway connecting exterior to a >=3m interior room
+    parts:
+    - 50 separate meshes
+    - extent 30.0x19.5x30.0 m
+    - 937 m3 interior
+    - 11.4 m headroom
+    run: 10
+    score: 81
+    target: castle
 eval_history: []
 lessons:
 - 'engine rejected the script: eval failed rc=1: error: pack_clips(): 3D clip ''idle''
@@ -70,6 +84,11 @@ lessons:
 - 'engine rejected the script: eval failed rc=3: error: failed to read ''/__w/agentrig/agentrig/improve-run/castle/castle_mesh.glb'':
   No such file or directory (os error 2)'
 - 'engine rejected the script: eval failed rc=1: error: animate() requires a rig input'
+- 'vision judge: castle_silhouette expected ''yes'', got ''no'''
+- 'vision judge: spires expected ''yes'', got ''no'''
+- 'vision judge: detail expected ''yes'', got ''no'''
+- 'vision judge: interior_room expected ''yes'', got ''no'''
+- no walkable doorway connecting exterior to a >=3m interior room
 pareto_frontier: []
 part_craft_rules: {}
 promotion_log: []
@@ -79,7 +98,7 @@ recipes:
     judge_model: qwen3-vl-local
     score: 12
     winner: base
-run: 9
+run: 10
 skeleton_archetypes:
   creature:
     best_score: 91.0
