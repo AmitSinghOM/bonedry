@@ -3495,6 +3495,134 @@ def test_prepare_neural_full_glb_bakes_orm_and_occlusion_maps() -> None:
         assert "occlusionTexture" in mat
 
 
+
+def test_bust_head_judge_questions_and_spec_dedup() -> None:
+    """Verify bust/head subjects avoid leg/tail/wing judge questions, skip *_spec duplicates, and clean bracket truncation."""
+    import yaml
+    custom_noisy = [
+        {
+            "id": "subject_identity",
+            "view": "three_quarter",
+            "q": "Looking strictly at the 3D silhouette, is this unmistakably a recognizable Medussa head ([Reference guidance (url): front swatches #787168, #99948b] [STRICT REFERENCE FIDELITY: Match the exact silhouette, proportions, stance, primary color, and distinctive details visible in the reference image.]) rather than a plain block?",
+            "want": "yes",
+        },
+        {
+            "id": "side_profile_layout",
+            "view": "side_profile",
+            "q": "In side profile, does the Medussa head show accurate front-to-back structural proportions (distinct front/head separated from the main body, and any rear/tail extending cleanly backward rather than truncated or folded inside)?",
+            "want": "yes",
+        },
+        {
+            "id": "serpent_crown",
+            "view": "three_quarter",
+            "q": "Does the sculpted head feature coiled serpents framing the brow and temples?",
+            "want": "yes",
+        },
+    ]
+    man = bs.synthesize_manifest(
+        "Medussa head",
+        "medussa_head",
+        "prop_creature",
+        ["idle"],
+        None,
+        brief="[Reference guidance (url): front swatches #787168] [STRICT REFERENCE FIDELITY: Match stone Medusa bust] Coiled stone Medusa bust",
+        custom_questions=custom_noisy,
+        neural_full_glb="assets/neural_full.glb",
+        tri_budget=97749,
+    )
+    qs = man["judge_questions"]
+    qids = [q["id"] for q in qs]
+    assert not any(qid.endswith("_spec") for qid in qids), qids
+    assert "serpent_crown" in qids, qids
+    assert len(qids) == len(set(qids)), qids
+    joined = "\n".join(q["q"] for q in qs)
+    assert "rear/tail" not in joined.lower(), joined
+    assert "under-body leg" not in joined.lower(), joined
+    assert "limbs, wings" not in joined.lower(), joined
+    assert "[Reference guidance" not in joined and "[STRICT REFERENCE" not in joined, joined
+
+    with tempfile.TemporaryDirectory() as td:
+        mp = Path(td) / "manifest.yml"
+        legacy = dict(man)
+        legacy["judge_questions"] = custom_noisy + [
+            {"id": "subject_identity_spec", "view": "three_quarter", "q": "Looking strictly at [STRICT REFERENCE FIDELITY: truncated", "want": "yes"},
+            {"id": "ground_and_clearance", "view": "side_profile", "q": "Is the Medussa head grounded cleanly with realistic under-body leg/support clearance?", "want": "yes"},
+        ]
+        mp.write_text(yaml.safe_dump(legacy, sort_keys=False), encoding="utf-8")
+        assert bs.upgrade_resumed_manifest_questions(mp) is True
+        upgraded = yaml.safe_load(mp.read_text(encoding="utf-8"))
+        uqids = [q["id"] for q in upgraded["judge_questions"]]
+        assert not any(qid.endswith("_spec") for qid in uqids), uqids
+        assert "under-body leg" not in "\n".join(q["q"] for q in upgraded["judge_questions"]).lower()
+
+
+def test_neural_polish_variants_and_preserved_mesh_scoring() -> None:
+    """Verify neural_full_glb gets PBR polish variants, respects tri_budget in quality_score, and suppresses 1-mesh warnings."""
+    try:
+        import numpy as np
+        import yaml
+    except Exception:
+        return
+    import hybrid_front as hf
+    import run_improve as ri
+    import sweep
+
+    # 1. Unified 1-mesh high-tri sculpt respects tri_budget & skips <16 meshes defect when preserve_source_mesh=True
+    verdict = {
+        "status": "PASS",
+        "glb": {"meshes": 1, "anim_channel_count": 1, "prim_vertex_counts": [49000]},
+        "scene_metrics": {"meshes": 1, "triangles": 97749, "uv_coverage_pct": 88.0},
+    }
+    sugs_norm = ri._score_suggestions(verdict, preserve_source_mesh=False)
+    sugs_pres = ri._score_suggestions(verdict, preserve_source_mesh=True)
+    assert any(d.get("code") == "low_mesh_layering" for d in sugs_norm)
+    assert not any(d.get("code") == "low_mesh_layering" for d in sugs_pres), sugs_pres
+
+    q_without_budget = ri.quality_score(verdict, 6, 7, craftsmanship_score=85.0)
+    q_with_budget = ri.quality_score(verdict, 6, 7, craftsmanship_score=85.0, tri_budget=97749)
+    assert q_with_budget > q_without_budget and q_with_budget >= 80.0, (q_without_budget, q_with_budget)
+
+    # 2. polish_neural_glb_surface + build_neural_polish_variants produce clean re-baked GLBs + render_fx updates
+    with tempfile.TemporaryDirectory() as td:
+        rdir = Path(td) / "medussa_head" / "v1"
+        assets = rdir / "assets"
+        assets.mkdir(parents=True)
+        raw_p = Path(td) / "raw.glb"
+        baked_p = assets / "neural_full.glb"
+        pos = np.array([[0.0, 0.0, 0.2], [0.2, 0.0, 0.0], [0.0, 0.6, 0.0], [-0.2, 0.0, 0.0]], dtype=np.float32)
+        tris = np.array([[0, 1, 2], [0, 2, 3], [1, 3, 2], [0, 3, 1]], dtype=np.uint32)
+        cols = np.array([[0.7, 0.65, 0.6], [0.4, 0.38, 0.35], [0.85, 0.8, 0.75], [0.3, 0.28, 0.25]], dtype=np.float32)
+        buf = bytearray()
+        bvs, accs = [], []
+        for arr, atype, ctype in ((pos, "VEC3", 5126), (cols, "VEC3", 5126), (tris.reshape(-1), "SCALAR", 5125)):
+            raw = arr.tobytes()
+            off = len(buf)
+            buf.extend(raw)
+            bvs.append({"buffer": 0, "byteOffset": off, "byteLength": len(raw)})
+            accs.append({"bufferView": len(bvs) - 1, "componentType": ctype, "count": int(arr.shape[0]), "type": atype})
+        hf.write_glb_raw(raw_p, {
+            "asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0]}], "nodes": [{"mesh": 0}],
+            "meshes": [{"primitives": [{"attributes": {"POSITION": 0, "COLOR_0": 1}, "indices": 2}]}],
+            "accessors": accs, "bufferViews": bvs, "buffers": [{"byteLength": len(buf)}],
+        }, bytes(buf))
+        hf.prepare_neural_full_glb(raw_p, baked_p, bake_size=64)
+        man = bs.synthesize_manifest(
+            "Medussa head", "medussa_head", "prop_creature", ["idle"], None,
+            neural_full_glb="assets/neural_full.glb", tri_budget=97749,
+        )
+        (rdir / "manifest.yml").write_text(yaml.safe_dump(man, sort_keys=False), encoding="utf-8")
+        (rdir / "improve.yml").write_text("version: 1\naxes: []\n", encoding="utf-8")
+
+        vars_out = sweep.build_neural_polish_variants(rdir, Path(td) / "variants", max_variants=2)
+        assert len(vars_out) == 2, vars_out
+        v0_glb = vars_out[0].recipe_dir / "assets" / "neural_full.glb"
+        v0_gltf, _, _ = hf.load_glb_raw(v0_glb)
+        assert len(v0_gltf.get("images") or []) == 3
+        assert v0_gltf["materials"][0]["pbrMetallicRoughness"]["roughnessFactor"] <= 0.6
+        v0_man = yaml.safe_load((vars_out[0].recipe_dir / "manifest.yml").read_text(encoding="utf-8"))
+        assert v0_man["render_fx"]["rim_light"] is True
+        assert ri._recipe_source_fingerprint(rdir, man) != ri._recipe_source_fingerprint(vars_out[0].recipe_dir, v0_man)
+
 if __name__ == "__main__":
     tests = [
         test_stage2_prompt_is_archetype_aware_without_fixed_asset_quotas,
@@ -3546,6 +3674,8 @@ if __name__ == "__main__":
         test_neural_full_high_budget_and_retry_forwarding,
         test_render_fx_pipeline_presets_and_manifest_schema,
         test_prepare_neural_full_glb_bakes_orm_and_occlusion_maps,
+        test_bust_head_judge_questions_and_spec_dedup,
+        test_neural_polish_variants_and_preserved_mesh_scoring,
     ]
     for test in tests:
         test()

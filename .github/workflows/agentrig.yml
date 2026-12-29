@@ -860,6 +860,7 @@ jobs:
             if [ -f "_wip_resume/recipes/${SCAFFOLD_RECIPE}/manifest.yml" ]; then
               mkdir -p "recipes/${SCAFFOLD_RECIPE}"
               cp -a "_wip_resume/recipes/${SCAFFOLD_RECIPE}/." "recipes/${SCAFFOLD_RECIPE}/"
+              python3 verify/improve/blueprint_scaffold.py --upgrade-manifest "recipes/${SCAFFOLD_RECIPE}/manifest.yml" || true
               echo "found=true" >> "$GITHUB_OUTPUT"
               echo "::notice::Resuming ${SCAFFOLD_RECIPE} from checkpoint wip/${SLUG} (skipping scaffold). $(tr -d '\n ' < _wip_resume/wip.json | cut -c1-240)"
             else

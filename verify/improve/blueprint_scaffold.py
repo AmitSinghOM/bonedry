@@ -142,6 +142,39 @@ def _strip_injected_brief_annotations(brief: str) -> str:
     return re.sub(r"\s+", " ", s).strip()
 
 
+_BUST_HEAD_RE = re.compile(
+    r"\b(?:medusa|medussa|gorgon|bust|head|face|portrait|mask|helmet|skull|crown|statue[\s_]+head|trophy[\s_]+head)\b",
+    re.I,
+)
+_FULL_BODY_EXCLUDE_RE = re.compile(
+    r"\b(?:full[\s_]+body|standing[\s_]+figure|warrior|knight|soldier|dancer|runner|walker|"
+    r"quadruped|dragon|horse|dog|cat|wolf|lion|bear|car|truck|bus|castle|tower|tree)\b",
+    re.I,
+)
+
+
+def _is_bust_head_subject(name: str, brief: str = "") -> bool:
+    clean_name = str(name or "").replace("_", " ").strip()
+    clean_brief = _strip_injected_brief_annotations(brief).replace("_", " ").strip()
+    if _FULL_BODY_EXCLUDE_RE.search(clean_name) or _VEHICLE_RE.search(clean_name) or _ARCH_RE.search(clean_name):
+        return False
+    if _BUST_HEAD_RE.search(clean_name):
+        return True
+    if _FULL_BODY_EXCLUDE_RE.search(clean_brief):
+        return False
+    return bool(_BUST_HEAD_RE.search(clean_brief))
+
+
+def _clean_judge_question_text(qtxt: str) -> str:
+    """Strip nested reference-annotation brackets before any truncation so questions stay well-formed."""
+    s = str(qtxt or "")
+    for tag in ("Reference guidance", "STRICT REFERENCE FIDELITY", "Reference visual reading", "Hybrid TripoSR"):
+        s = re.sub(rf"\[{re.escape(tag)}[^\]]*\]", " ", s, flags=re.IGNORECASE)
+    s = re.sub(r"\(\s*\)", " ", s)
+    s = re.sub(r"\s+", " ", s).strip()
+    return s
+
+
 _GROUNDED_PLAY_SUBJECT_RE = re.compile(
     r"\b(?:baby|toddler|infant|crawling|sitting|seated|kneeling|crouching|squatting|"
     r"playing\s+(?:with|in)\s+mud|sandbox|mud\s+puddle)\b",
@@ -4933,7 +4966,8 @@ def synthesize_manifest(
 ) -> dict[str, Any]:
     """Build a complete, gate-ready `manifest.yml` with tailored discriminative vision-judge checks."""
     label = name.strip() or slug.replace("_", " ").title()
-    brief_hint = f" ({brief.strip()})" if brief.strip() else ""
+    _clean_brief_for_q = _clean_judge_question_text(_strip_injected_brief_annotations(brief))
+    brief_hint = f" ({_clean_brief_for_q[:120]})" if _clean_brief_for_q else ""
 
     if archetype == "quadruped":
         questions = [
@@ -5097,6 +5131,51 @@ def synthesize_manifest(
                 "want": "no",
             },
         ]
+    elif _is_bust_head_subject(label, brief):
+        questions = [
+            {
+                "id": "subject_identity",
+                "view": "three_quarter",
+                "q": f"Looking strictly at the 3D silhouette, is this unmistakably a recognizable sculpted {label}{brief_hint} rather than an unrelated creature or plain block?",
+                "want": "yes",
+            },
+            {
+                "id": "side_profile_layout",
+                "view": "side_profile",
+                "q": f"In side profile, does the {label} show balanced front-to-back cranial, facial, and rear hair/neck depth rather than being crushed flat or hollowed out?",
+                "want": "yes",
+            },
+            {
+                "id": "appendage_orientation",
+                "view": "three_quarter",
+                "q": f"Are the {label}'s defining crown/hair/serpent/crest and facial features cleanly sculpted and integrated around the head without detached fragments?",
+                "want": "yes",
+            },
+            {
+                "id": "ground_and_clearance",
+                "view": "side_profile",
+                "q": f"Does the {label}'s neck or base rest stably on the ground plane rather than floating high in mid-air?",
+                "want": "yes",
+            },
+            {
+                "id": "sculpted_silhouette",
+                "view": "front",
+                "q": f"Does the {label} show clear sculpted facial/focal relief and realistic stone/PBR surface shading rather than featureless clay blobs?",
+                "want": "yes",
+            },
+            {
+                "id": "coherent_body",
+                "view": "beauty",
+                "q": f"Does the {label} form one cohesive connected 3D sculpture with zero stray floating pieces across all camera angles?",
+                "want": "yes",
+            },
+            {
+                "id": "not_a_mechanical_part",
+                "view": "beauty",
+                "q": "Is the subject an unrelated flat rectangular plate with circular holes?",
+                "want": "no",
+            },
+        ]
     else:
         questions = [
             {
@@ -5143,27 +5222,39 @@ def synthesize_manifest(
             },
         ]
 
+    # Sanitize brief-derived noise out of default questions too so no question carries raw nested brackets
+    for qd in questions:
+        qd["q"] = _clean_judge_question_text(str(qd.get("q") or ""))[:260]
+
     if custom_questions:
-        existing_ids = {str(q.get("id") or "") for q in questions}
+        by_id = {str(q.get("id") or ""): i for i, q in enumerate(questions)}
+        existing_ids = set(by_id.keys())
         valid_views = {"three_quarter", "side_profile", "front", "back", "upper_closeup", "beauty", "opposite_three_quarter"}
+        is_bust = _is_bust_head_subject(label, brief)
+        _mismatched_bust_re = re.compile(r"\b(?:rear/tail|limbs, wings|turrets|under-body leg/support clearance|fat belly scraping)\b", re.I)
         inserted: list[dict[str, str]] = []
         for idx_q, cq in enumerate(custom_questions[:8]):
             if not isinstance(cq, dict):
                 continue
-            qtxt = str(cq.get("q") or "").strip()
+            qtxt = _clean_judge_question_text(str(cq.get("q") or ""))
             if len(qtxt) < 16:
                 continue
+            if is_bust and _mismatched_bust_re.search(qtxt):
+                continue
             qid = re.sub(r"[^a-z0-9_]+", "_", str(cq.get("id") or f"anatomy_check_{idx_q + 1}").lower()).strip("_") or f"anatomy_check_{idx_q + 1}"
-            if qid in existing_ids:
-                qid = f"{qid}_spec"
-            existing_ids.add(qid)
             vw = str(cq.get("view") or "three_quarter").strip().lower()
             if vw not in valid_views:
                 vw = "three_quarter"
             wnt = str(cq.get("want") or "yes").strip().lower()
             if wnt not in ("yes", "no"):
                 wnt = "yes"
-            inserted.append({"id": qid, "view": vw, "q": qtxt[:260], "want": wnt})
+            entry = {"id": qid, "view": vw, "q": qtxt[:260], "want": wnt}
+            if qid in existing_ids:
+                # Replace the generic fallback entry in-place rather than cloning redundant *_spec duplicates
+                questions[by_id[qid]] = entry
+                continue
+            existing_ids.add(qid)
+            inserted.append(entry)
         if inserted:
             questions = questions[:1] + inserted + questions[1:]
 
@@ -9605,9 +9696,63 @@ def scaffold_new_recipe(
     raise RuntimeError(f"failed to scaffold '{name}' after {total_tries} attempt(s): {last_error}")
 
 
+def upgrade_resumed_manifest_questions(manifest_path: Path | str) -> bool:
+    """Clean stale duplicated *_spec / mismatched-anatomy judge_questions and refresh render_fx on a resumed WIP manifest."""
+    mp = Path(manifest_path)
+    if not mp.is_file():
+        return False
+    doc = yaml.safe_load(mp.read_text(encoding="utf-8"))
+    if not isinstance(doc, dict):
+        return False
+    rid = str(doc.get("id") or "asset/v1")
+    slug = rid.split("/")[0].replace("_", " ").strip() or "asset"
+    brief = str(doc.get("brief") or "")
+    qs = list(doc.get("judge_questions") or [])
+    changed = False
+    has_spec_dups = any(str(q.get("id") or "").endswith("_spec") for q in qs if isinstance(q, dict))
+    has_bracket_noise = any(
+        any(tok in str(q.get("q") or "") for tok in ("[Reference guidance", "[STRICT REFERENCE FIDELITY", "[Reference visual reading"))
+        for q in qs if isinstance(q, dict)
+    )
+    is_bust = _is_bust_head_subject(slug, brief)
+    has_bust_mismatch = is_bust and any(
+        re.search(r"\b(?:rear/tail|limbs, wings|turrets|under-body leg/support clearance|fat belly)\b", str(q.get("q") or ""), re.I)
+        for q in qs if isinstance(q, dict)
+    )
+    if has_spec_dups or has_bracket_noise or has_bust_mismatch:
+        arch = classify_archetype(slug, brief)
+        custom = [
+            q for q in qs
+            if isinstance(q, dict)
+            and not str(q.get("id") or "").endswith("_spec")
+            and str(q.get("id") or "") not in (
+                "subject_identity", "side_profile_layout", "appendage_orientation",
+                "ground_and_clearance", "sculpted_silhouette", "coherent_body", "not_a_mechanical_part",
+            )
+        ]
+        fresh = synthesize_manifest(
+            slug.title(),
+            slug.replace(" ", "_"),
+            arch,
+            list(doc.get("clips") or ["idle"]),
+            None,
+            brief=brief,
+            custom_questions=custom or None,
+            tri_budget=doc.get("tri_budget"),
+        )
+        doc["judge_questions"] = fresh["judge_questions"]
+        if not doc.get("render_fx"):
+            doc["render_fx"] = fresh["render_fx"]
+        changed = True
+    if changed:
+        mp.write_text(yaml.safe_dump(doc, sort_keys=False, allow_unicode=True), encoding="utf-8")
+    return changed
+
+
 def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(description="Auto-scaffold a brand-new sculpted PBR AgentRig recipe.")
-    ap.add_argument("--name", required=True, help="Asset name, e.g. 'Cat', 'Dragon', 'Medieval Castle'")
+    ap.add_argument("--name", default="", help="Asset name, e.g. 'Cat', 'Dragon', 'Medieval Castle'")
+    ap.add_argument("--upgrade-manifest", default=None, help="Upgrade stale judge_questions / render_fx on an existing manifest.yml and exit")
     ap.add_argument("--brief", default="", help="Optional natural-language design brief")
     ap.add_argument("--out", help="Output recipe directory (defaults to recipes/<slug>/v1)")
     ap.add_argument("--providers", default=str(HERE / "providers.yml"), help="providers.yml path")
@@ -9630,6 +9775,12 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--no-assembly-line", dest="assembly_line", action="store_false", help="Disable parallel component assembly line and generate monolithically")
     ap.add_argument("--split-cloud-local", action="store_true", help="Let Cloud models handle planning/reasoning while local LLM (llama.cpp / NeuralSplice :18092) compiles strict output")
     args = ap.parse_args(argv)
+    if args.upgrade_manifest:
+        upgraded = upgrade_resumed_manifest_questions(args.upgrade_manifest)
+        print(json.dumps({"manifest": str(args.upgrade_manifest), "upgraded": upgraded}))
+        return 0
+    if not str(args.name or "").strip():
+        ap.error("--name is required unless --upgrade-manifest is used")
     if args.split_cloud_local:
         os.environ["AGENTRIG_SPLIT_CLOUD_LOCAL"] = "1"
 
