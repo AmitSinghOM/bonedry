@@ -1022,7 +1022,6 @@ def improve_recipe(recipe_id: str, workdir: Path, *, rounds: int, max_variants: 
             rdir, workdir, fetch_cap, tried, grid=(round_no > 1),
             base_text_override=(best_script if best_name != "base" else None),
             mesh_text_override=(best_mesh_script if best_name != "base" else None),
-            manifest=manifest,
         )
         candidates: list[sweep.Variant] = []
         for gv in raw_grid:
@@ -1769,8 +1768,7 @@ def _record(variant, passed, total, failures, structural, rc, jrep=None) -> dict
 def _grid_round(rdir: Path, workdir: Path, max_variants: int, tried: set[str],
                 grid: bool = False,
                 base_text_override: str | None = None,
-                mesh_text_override: str | None = None,
-                manifest: dict | None = None):
+                mesh_text_override: str | None = None):
     single = sweep.build_variants(rdir, workdir / "variants", max_variants=max_variants,
                                   grid=False, skip=tried,
                                   base_text_override=base_text_override,
@@ -1784,6 +1782,8 @@ def _grid_round(rdir: Path, workdir: Path, max_variants: int, tried: set[str],
                                      mesh_text_override=mesh_text_override)
         if combo:
             return combo
+    mpath = Path(rdir) / "manifest.yml"
+    manifest = yaml.safe_load(mpath.read_text(encoding="utf-8")) if mpath.is_file() else {}
     if isinstance(manifest, dict) and (manifest.get("preserve_source_mesh") or manifest.get("neural_full_glb")):
         if not sweep.load_axes(rdir):
             cap = min(max_variants, 2 if not grid else max_variants)
