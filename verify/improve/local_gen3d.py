@@ -385,7 +385,7 @@ def _run_local_neural_runner(
             cmd = [py_exe, str(script)]
             if backend == "triposr" and reference_image is not None:
                 fast_runner = ROOT / "scripts" / "runners" / "triposr_fast.py"
-                if fast_runner.is_file():
+                if fast_runner.is_file() and (Path(repo_dir) / "tsr").is_dir():
                     cmd = [
                         py_exe, str(fast_runner),
                         "--triposr-dir", str(repo_dir),

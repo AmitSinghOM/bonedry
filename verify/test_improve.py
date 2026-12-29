@@ -171,16 +171,16 @@ CANNED_CASTLE = json.dumps({
         {"name": "wall_e", "primitive": "box", "material": "stone", "size": [0.4, 26.0, 6.0], "at": [12.8, 0.0, 3.2]},
         {"name": "wall_w", "primitive": "box", "material": "stone", "size": [0.4, 26.0, 6.0], "at": [-12.8, 0.0, 3.2]},
         {"name": "roof", "primitive": "box", "material": "slate", "size": [26.0, 26.0, 0.5], "at": [0.0, 0.0, 6.4]},
-        {"name": "tower_nw", "primitive": "cylinder", "material": "stone", "radius": 1.4, "height": 9.0, "at": [-11.0, 11.0, 4.5]},
-        {"name": "tower_ne", "primitive": "cylinder", "material": "stone", "radius": 1.4, "height": 9.0, "at": [11.0, 11.0, 4.5]},
-        {"name": "tower_sw", "primitive": "cylinder", "material": "stone", "radius": 1.4, "height": 9.0, "at": [-11.0, -11.0, 4.5]},
-        {"name": "tower_se", "primitive": "cylinder", "material": "stone", "radius": 1.4, "height": 9.0, "at": [11.0, -11.0, 4.5]},
-        {"name": "spire_nw", "primitive": "cylinder", "material": "banner", "radius": 0.9, "height": 2.6, "at": [-11.0, 11.0, 10.3]},
-        {"name": "spire_ne", "primitive": "cylinder", "material": "banner", "radius": 0.9, "height": 2.6, "at": [11.0, 11.0, 10.3]},
-        {"name": "spire_sw", "primitive": "cylinder", "material": "banner", "radius": 0.9, "height": 2.6, "at": [-11.0, -11.0, 10.3]},
-        {"name": "spire_se", "primitive": "cylinder", "material": "banner", "radius": 0.9, "height": 2.6, "at": [11.0, -11.0, 10.3]},
-        {"name": "column_a", "primitive": "cylinder", "material": "stone", "radius": 0.35, "height": 5.6, "at": [-3.0, -3.0, 3.0]},
-        {"name": "column_b", "primitive": "cylinder", "material": "stone", "radius": 0.35, "height": 5.6, "at": [3.0, -3.0, 3.0]},
+        {"name": "tower_nw", "primitive": "cone", "material": "stone", "r_bottom": 1.4, "r_top": 1.4, "h": 9.0, "at": [-11.0, 11.0, 4.5]},
+        {"name": "tower_ne", "primitive": "cone", "material": "stone", "r_bottom": 1.4, "r_top": 1.4, "h": 9.0, "at": [11.0, 11.0, 4.5]},
+        {"name": "tower_sw", "primitive": "cone", "material": "stone", "r_bottom": 1.4, "r_top": 1.4, "h": 9.0, "at": [-11.0, -11.0, 4.5]},
+        {"name": "tower_se", "primitive": "cone", "material": "stone", "r_bottom": 1.4, "r_top": 1.4, "h": 9.0, "at": [11.0, -11.0, 4.5]},
+        {"name": "spire_nw", "primitive": "cone", "material": "banner", "r_bottom": 0.9, "r_top": 0.05, "h": 2.6, "at": [-11.0, 11.0, 10.3]},
+        {"name": "spire_ne", "primitive": "cone", "material": "banner", "r_bottom": 0.9, "r_top": 0.05, "h": 2.6, "at": [11.0, 11.0, 10.3]},
+        {"name": "spire_sw", "primitive": "cone", "material": "banner", "r_bottom": 0.9, "r_top": 0.05, "h": 2.6, "at": [-11.0, -11.0, 10.3]},
+        {"name": "spire_se", "primitive": "cone", "material": "banner", "r_bottom": 0.9, "r_top": 0.05, "h": 2.6, "at": [11.0, -11.0, 10.3]},
+        {"name": "column_a", "primitive": "cone", "material": "stone", "r_bottom": 0.35, "r_top": 0.35, "h": 5.6, "at": [-3.0, -3.0, 3.0]},
+        {"name": "column_b", "primitive": "cone", "material": "stone", "r_bottom": 0.35, "r_top": 0.35, "h": 5.6, "at": [3.0, -3.0, 3.0]},
         {"name": "dais", "primitive": "box", "material": "slate", "size": [8.0, 5.0, 0.6], "at": [0.0, -6.0, 0.6]},
         {"name": "banner", "primitive": "box", "material": "banner", "size": [0.1, 0.1, 3.0], "at": [0.0, 12.6, 4.5]},
     ],
@@ -2100,6 +2100,7 @@ def build_hydraulic_claw():
     work = tmp / "part_pub_work"
     vdir = work / "variants" / "cand1"
     vdir.mkdir(parents=True, exist_ok=True)
+    (vdir / "blueprint.yml").write_text(mech_bp, encoding="utf-8")
     (vdir / "out").mkdir(parents=True, exist_ok=True)
     (vdir / "out" / "mech.glb").write_bytes(b"glTF\x02\x00\x00\x00")
     improve_out = tmp / "part_improve_out"
@@ -4739,9 +4740,10 @@ def test_audit_50_point_hardening(tmp: Path) -> None:
     ok_good, reason_good = rewrite_mod.validate_mesh_python_ast(good_py)
     assert ok_good, reason_good
 
-    # #30: _strip_bd_comments strips comments so commented operators cannot satisfy required_tokens
-    stripped = rewrite_mod._strip_bd_comments('// skeleton() bind_skin()\npart_box("hi // keep") # animate()\n')
-    assert "skeleton" not in stripped and "animate" not in stripped and "hi // keep" in stripped, stripped
+    # #30: AST validator blocks forbidden eval/os.system calls even inside valid mesh.py functions
+    bad_exec = "from verify.meshkit import write_glb\ndef main():\n    eval('1+1')\n    write_glb(None, [])\n"
+    ok_exec, why_exec = rewrite_mod.validate_mesh_python_ast(bad_exec)
+    assert not ok_exec and "eval" in why_exec, (ok_exec, why_exec)
 
     # #32 & #46: word-boundary trim, near-duplicate dedup, promotion log excluded from SKILL.md
     long_line = "Keep limbs grounded " * 25
@@ -5311,7 +5313,7 @@ def test_biped_anti_oscillation_surgical_mesh_patch_and_readme_hero(tmp: Path) -
         vd = fake_repo / "recipes" / "biped" / ver
         vd.mkdir(parents=True, exist_ok=True)
         (vd / "manifest.yml").write_text(
-            f"id: biped/{ver}\npipeline_mode: direct_mesh\nmesh_blueprint: blueprint.yml\nmesh_script: mesh.py\n",
+            f"id: biped/{ver}\npipeline_mode: direct_mesh\nscript: blueprint.yml\nmesh_script: mesh.py\n",
             encoding="utf-8",
         )
         (vd / "blueprint.yml").write_text(f"visor_scale: {sw_scale}\n", encoding="utf-8")
@@ -5319,7 +5321,7 @@ def test_biped_anti_oscillation_surgical_mesh_patch_and_readme_hero(tmp: Path) -
         (vd / "parts_state.json").write_text('{"parts": {}}', encoding="utf-8")
 
     v7_dir = fake_repo / "recipes" / "biped" / "v7"
-    v7_man = {"id": "biped/v7", "pipeline_mode": "direct_mesh", "mesh_blueprint": "blueprint.yml", "mesh_script": "mesh.py"}
+    v7_man = {"id": "biped/v7", "pipeline_mode": "direct_mesh", "script": "blueprint.yml", "mesh_script": "mesh.py"}
     fps = run_improve._prior_version_fingerprints(v7_dir, v7_man)
     assert len(fps) == 2 and set(fps.values()) == {"v6", "v7"}, fps
 

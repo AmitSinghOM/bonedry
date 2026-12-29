@@ -6191,7 +6191,6 @@ def write_scaffold_files(
 
     return {
         "blueprint": bp_path,
-        "pack_bd": bd_path,
         "manifest": man_path,
         "improve": imp_path,
     }
