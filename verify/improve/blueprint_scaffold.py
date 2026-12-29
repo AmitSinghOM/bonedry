@@ -4947,6 +4947,20 @@ def synthesize_render_fx(archetype: str, name: str = "", brief: str = "") -> dic
     }
 
 
+def _norm_question_text(text: str) -> str:
+    """Case-, space- and punctuation-insensitive form of a judge question, to spot repeats."""
+    return re.sub(r"[^a-z0-9]+", " ", str(text or "").lower()).strip()
+
+
+# Must-pass canary: true for any real render. A judge that answers "no" (or hedges) to
+# everything fails it, the mirror of the must-fail `judge_canary`.
+JUDGE_CANARY_PASS = {
+    "id": "canary_object_visible",
+    "q": "Is there a rendered 3D object visible in this image (not a blank or empty frame)?",
+    "want": "yes",
+}
+
+
 def synthesize_manifest(
     name: str,
     slug: str,
@@ -5149,6 +5163,53 @@ def synthesize_manifest(
                 "want": "yes",
             },
         ]
+    elif _is_botanical_tree_subject(label, brief):
+        # Tree questions describe tree structure (not creature anatomy) and mix expected
+        # answers, so a judge that answers "yes" to everything cannot score full marks.
+        questions = [
+            {
+                "id": "subject_identity",
+                "view": "three_quarter",
+                "q": f"Looking strictly at the 3D silhouette, is this unmistakably a recognizable {label}{brief_hint} rather than a bare pole, a lollipop ball on a stick, a blob, or a primitive block?",
+                "want": "yes",
+            },
+            {
+                "id": "trunk_meets_ground",
+                "view": "side_profile",
+                "q": f"Does the {label} have one visible trunk that stands on the floor and widens where it meets the ground?",
+                "want": "yes",
+            },
+            {
+                "id": "branching_structure",
+                "view": "three_quarter",
+                "q": f"Do several distinct branches split away from the trunk of the {label} and spread outward in different directions?",
+                "want": "yes",
+            },
+            {
+                "id": "canopy_foliage",
+                "view": "front",
+                "q": f"Is the foliage of the {label} made of many separate leaf clusters rather than one smooth ball, box, or cone?",
+                "want": "yes",
+            },
+            {
+                "id": "floating_pieces",
+                "view": "beauty",
+                "q": f"Is any branch, leaf cluster, or other piece of the {label} visibly detached and floating in the air away from the rest of it?",
+                "want": "no",
+            },
+            {
+                "id": "plain_cylinder_trunk",
+                "view": "side_profile",
+                "q": f"Is the trunk of the {label} a plain smooth cylinder or box with no taper, bends, or bark detail?",
+                "want": "no",
+            },
+            {
+                "id": "not_a_mechanical_part",
+                "view": "beauty",
+                "q": "Is the subject an unrelated flat rectangular plate with circular holes?",
+                "want": "no",
+            },
+        ]
     elif _is_vehicle_subject(label, brief):
         questions = [
             {
@@ -5292,6 +5353,7 @@ def synthesize_manifest(
     if custom_questions:
         by_id = {str(q.get("id") or ""): i for i, q in enumerate(questions)}
         existing_ids = set(by_id.keys())
+        seen_norm = {_norm_question_text(str(q.get("q") or "")) for q in questions}
         valid_views = {"three_quarter", "side_profile", "front", "back", "upper_closeup", "beauty", "opposite_three_quarter"}
         is_bust = _is_bust_head_subject(label, brief)
         _mismatched_bust_re = re.compile(r"\b(?:rear/tail|limbs, wings|turrets|under-body leg/support clearance|fat belly scraping)\b", re.I)
@@ -5316,6 +5378,14 @@ def synthesize_manifest(
                 ]
                 if _unrequested or _mismatched_bust_re.search(qtxt):
                     continue
+            # A cut-off question changes meaning, and a repeat of a question already asked
+            # counts the same answer twice: drop both instead of adding a "_spec" twin.
+            if len(qtxt) > 260:
+                continue
+            q_norm = _norm_question_text(qtxt)
+            if q_norm in seen_norm:
+                continue
+            seen_norm.add(q_norm)
             qid = re.sub(r"[^a-z0-9_]+", "_", str(cq.get("id") or f"anatomy_check_{idx_q + 1}").lower()).strip("_") or f"anatomy_check_{idx_q + 1}"
             vw = str(cq.get("view") or "three_quarter").strip().lower()
             if vw not in valid_views:
@@ -5323,7 +5393,7 @@ def synthesize_manifest(
             wnt = str(cq.get("want") or "yes").strip().lower()
             if wnt not in ("yes", "no"):
                 wnt = "yes"
-            entry = {"id": qid, "view": vw, "q": qtxt[:260], "want": wnt}
+            entry = {"id": qid, "view": vw, "q": qtxt, "want": wnt}
             if qid in existing_ids:
                 # Replace the generic fallback entry in-place rather than cloning redundant *_spec duplicates
                 questions[by_id[qid]] = entry
@@ -5366,6 +5436,7 @@ def synthesize_manifest(
             "q": "Is this a flat rectangular mechanical plate with circular holes?",
             "want": "no",
         },
+        "judge_canary_pass": dict(JUDGE_CANARY_PASS),
         "judge_questions": questions,
     }
     if state_machine:

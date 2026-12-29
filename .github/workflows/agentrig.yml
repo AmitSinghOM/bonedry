@@ -278,6 +278,10 @@ jobs:
           python3 verify/improve/local_gen3d.py --probe
           python3 verify/test_local_gen3d_t4.py
           python3 verify/test_improve.py
+          python3 verify/test_judge_validity.py
+          python3 verify/test_skill_gate.py
+          python3 verify/test_sandbox.py
+          python3 verify/judge_agreement.py --self-test
           python3 verify/test_scaffold_intelligence.py
           python3 verify/test_cloud_local_handoff.py
           python3 verify/test_rust_accelerators.py

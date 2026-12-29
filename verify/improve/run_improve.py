@@ -89,6 +89,75 @@ def _rejudge_ratio(provider, manifest: dict, imgs: list, timeout: int) -> float 
     return (float(p) / float(t)) if t else None
 
 
+# Confirmation re-test. The winner is the best of several noisy judge draws, so its selecting
+# score is inflated by selection alone. Before a promotion or checkpoint, base and winner are
+# both re-scored CONFIRM_RUNS times in the same batch; the winner's selecting draw is left out
+# of its own mean, the judge's noise is estimated from those repeats, and the gain has to
+# exceed a one-sided 5% margin (Student's t, never below BEST_QUALITY_MARGIN).
+CONFIRM_RUNS = max(2, int(os.environ.get("AGENTRIG_CONFIRM_RUNS", "3") or 3))
+# One-sided 5% critical values of Student's t by degrees of freedom (the noise is estimated
+# from a handful of repeats, so the normal 1.645 would let too many equal candidates through).
+_T05 = ((1, 6.314), (2, 2.920), (3, 2.353), (4, 2.132), (5, 2.015), (6, 1.943), (7, 1.895),
+        (8, 1.860), (9, 1.833), (10, 1.812), (12, 1.782), (15, 1.753), (20, 1.725), (30, 1.697))
+
+
+def _t05(df: int) -> float:
+    """Critical value for df, rounded DOWN to the nearest tabulated df (the stricter side)."""
+    best = _T05[0][1]
+    for d, v in _T05:
+        if d <= df:
+            best = v
+    return best
+
+
+def _judged_points(pass_frac: float, craft: float | None, craft_weight: float) -> float:
+    """The judge-dependent part of quality_score(): the terms that change between repeats."""
+    if craft is None:
+        return 60.0 * pass_frac
+    return 45.0 * pass_frac + craft_weight * max(0.0, min(1.0, float(craft) / 100.0))
+
+
+def _rejudge_points(provider, manifest: dict, imgs: list, timeout: int, *,
+                    with_craft: bool, craft_weight: float,
+                    part_names: list[str] | None = None) -> float | None:
+    """One fresh judge pass (and critique, when the base was critiqued) -> judged points.
+    None when either call gave no usable result; the caller treats that as NOT confirmed."""
+    ratio = _rejudge_ratio(provider, manifest, imgs, timeout)
+    if ratio is None:
+        return None
+    craft = None
+    if with_craft:
+        try:
+            crit = prov.critique_with(provider, manifest, imgs, timeout=timeout, part_names=part_names)
+        except Exception:  # noqa: BLE001 - no result is not a pass
+            return None
+        craft = (crit or {}).get("craftsmanship_score")
+        if isinstance(craft, bool) or not isinstance(craft, (int, float)) or craft != craft:
+            return None
+    return _judged_points(ratio, craft, craft_weight)
+
+
+def confirm_gain(top_fresh: list[float], base_draws: list[float], fixed_delta: float,
+                 *, min_margin: float = BEST_QUALITY_MARGIN) -> dict:
+    """Decide whether the winner is better than the base beyond the judge's own noise.
+
+    top_fresh:   judged points of the winner from re-scores made AFTER it was selected.
+    base_draws:  judged points of the base (its first score is unbiased, so it is included).
+    fixed_delta: winner minus base on the terms that do not change between repeats.
+    """
+    nt, nb = len(top_fresh), len(base_draws)
+    if nt < 2 or nb < 2:
+        return {"ok": False, "reason": "too few repeat scores to estimate judge noise"}
+    mt, mb = sum(top_fresh) / nt, sum(base_draws) / nb
+    ss = sum((x - mt) ** 2 for x in top_fresh) + sum((x - mb) ** 2 for x in base_draws)
+    sd = (ss / (nt + nb - 2)) ** 0.5
+    margin = max(float(min_margin), _t05(nt + nb - 2) * sd * (1.0 / nt + 1.0 / nb) ** 0.5)
+    gain = fixed_delta + mt - mb
+    return {"ok": bool(gain >= margin), "gain": round(gain, 3), "margin": round(margin, 3),
+            "noise_sd": round(sd, 3), "top_mean": round(mt, 3), "base_mean": round(mb, 3),
+            "top_runs": nt, "base_runs": nb}
+
+
 def _regressed_passing_question(base_rec: dict, cand_rec: dict) -> bool:
     """True if candidate broke a previously passing judge question without a net score gain (#47)."""
     if (cand_rec.get("score") or 0) > (base_rec.get("score") or 0):
@@ -1374,24 +1443,51 @@ def improve_recipe(recipe_id: str, workdir: Path, *, rounds: int, max_variants: 
     )
     promo_blocked_reason = ""
     # The judge is non-deterministic and the winner is the best of several noisy draws, so
-    # re-judge the winner and the base once more and require the AVERAGE pass fraction not
-    # to regress. A lucky single draw can no longer be promoted or checkpointed.
+    # base and winner are re-scored CONFIRM_RUNS times each and the gain must exceed the noise
+    # measured on those repeats (see confirm_gain). A re-score that returns nothing counts as
+    # NOT confirmed: no result is never a pass.
     confirm_ok = True
     if provider is not None and top is not None and top["name"] != "base" and total and passed is not None:
-        r_top = _rejudge_ratio(provider, manifest, renders_of(workdir / "variants" / str(top["name"]) / "out"), judge_timeout)
-        r_base = _rejudge_ratio(provider, manifest, renders_of(base_out), judge_timeout)
-        result["judge"]["spend"] += 2 * len(manifest.get("judge_questions") or [])
-        if r_top is not None and r_base is not None and top.get("total"):
-            top_avg = (float(top["score"]) / float(top["total"]) + r_top) / 2.0
-            base_avg = (float(passed) / float(total) + r_base) / 2.0
-            top["confirm"] = {"top_avg": round(top_avg, 3), "base_avg": round(base_avg, 3),
-                              "top_rejudge": round(r_top, 3), "base_rejudge": round(r_base, 3)}
-            confirm_ok = top_avg >= base_avg
-            _log(verbose, f"[{recipe_id}] confirm re-judge {top['name']}: avg {top_avg:.2f} vs base {base_avg:.2f} "
-                          f"-> {'confirmed' if confirm_ok else 'NOT confirmed'}")
+        confirm_ok = False
+        with_craft = isinstance(base_craft_v, (int, float))
+        top_first_craft = top_craft_v if isinstance(top_craft_v, (int, float)) else base_craft_v
+
+        def _cw(rec: dict) -> float:
+            return 24.0 if rec.get("reward_score") is not None else 30.0
+
+        top_imgs = renders_of(workdir / "variants" / str(top["name"]) / "out")
+        base_imgs = renders_of(base_out)
+        top_fresh: list[float] = []
+        base_draws: list[float] = [_judged_points(float(passed) / float(total),
+                                                  base_craft_v if with_craft else None, _cw(base))]
+        failed_rescore = False
+        for _ in range(CONFIRM_RUNS):
+            pt = _rejudge_points(provider, manifest, top_imgs, judge_timeout, with_craft=with_craft,
+                                 craft_weight=_cw(top), part_names=discovered_parts)
+            pb = _rejudge_points(provider, manifest, base_imgs, judge_timeout, with_craft=with_craft,
+                                 craft_weight=_cw(base), part_names=discovered_parts)
+            result["judge"]["spend"] += 2 * (len(manifest.get("judge_questions") or []) + (1 if with_craft else 0))
+            if pt is None or pb is None:
+                failed_rescore = True
+                break
+            top_fresh.append(pt)
+            base_draws.append(pb)
+        if failed_rescore or not top.get("total"):
+            top["confirm"] = {"ok": False, "reason": "a confirmation re-score returned no result"}
+        else:
+            top_first = _judged_points(float(top["score"]) / float(top["total"]),
+                                       top_first_craft if with_craft else None, _cw(top))
+            fixed_delta = (top_q - top_first) - (base_q - base_draws[0])
+            top["confirm"] = confirm_gain(top_fresh, base_draws, fixed_delta)
+            confirm_ok = bool(top["confirm"]["ok"])
+        _log(verbose, f"[{recipe_id}] confirm re-score {top['name']}: {top['confirm']} "
+                      f"-> {'confirmed' if confirm_ok else 'NOT confirmed'}")
     if not confirm_ok:
-        promo_blocked_reason = (f"candidate {top['name']} not confirmed on re-judge "
-                                f"(avg pass {top['confirm']['top_avg']} < base {top['confirm']['base_avg']})")
+        c = top.get("confirm") or {}
+        promo_blocked_reason = (
+            f"candidate {top['name']} not confirmed on re-score "
+            + (f"({c['reason']})" if c.get("reason")
+               else f"(gain {c.get('gain')} < margin {c.get('margin')}, judge noise sd {c.get('noise_sd')})"))
     if top is not None and top["name"] != "base":
         top_dir = workdir / "variants" / str(top["name"])
         if top_dir.is_dir():
