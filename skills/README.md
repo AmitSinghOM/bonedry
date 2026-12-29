@@ -1,8 +1,8 @@
 # AgentRig Skill Auto-Notebook
 
 - **Run:** 13
-- **Last stage:** packs
-- **Benchmark attempts:** 11 (best score: 81/100)
+- **Last stage:** castle
+- **Benchmark attempts:** 12 (best score: 81/100)
 
 ## Proven Recipe Winners
 - `medussa_head/v1`: `base` (score `11`)
@@ -30,8 +30,8 @@
 - **Materials, PBR Contrast & Surface Detail:** Combine at least 3 contrasting PBR material classes (matte fabric/leather vs. satin/metallic hardware) with beveled creases.
 
 ### Latest Distilled Field Lessons (archive: `references/evolved_field_log.md`)
-- vision judge: spires expected 'yes', got 'no'
 - vision judge: detail expected 'yes', got 'no'
 - vision judge: interior_room expected 'yes', got 'no'
 - no walkable doorway connecting exterior to a >=3m interior room
 - engine rejected the script: agentrig-kit sculpt failed rc=1: agentrig-kit error: invalid YAML blueprint: parts[0]: missing field `primitive` at line 61 column 3
+- engine rejected the script: agentrig-kit sculpt failed rc=1: agentrig-kit error: invalid YAML blueprint: materials: invalid type: sequence, expected a map at line 14 column 1
