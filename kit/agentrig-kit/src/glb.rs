@@ -34,7 +34,6 @@ pub struct SculptSummary {
 }
 
 #[derive(Debug, Clone, Serialize)]
-#[derive(Debug, Clone, Serialize)]
 pub struct PolishSummary {
     pub file: String,
     pub out_path: String,
@@ -47,6 +46,7 @@ pub struct PolishSummary {
     pub sharpen: f32,
 }
 
+#[derive(Debug, Clone, Serialize)]
 pub struct GraftSummary {
     pub file: String,
     pub grafted_meshes: usize,
