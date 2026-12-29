@@ -362,6 +362,10 @@ pub const PRESET_NAMES: &[&str] = &[
     "bone_horn",
     "brick_masonry",
     "roof_slate",
+    "translucent_leaf",
+    "cloth_banner",
+    "moat_water",
+    "translucent_crystal",
 ];
 
 /// Resolve canonical preset names plus common LLM material synonyms (e.g. `tabby_fur` -> `fur_coat`,
@@ -381,6 +385,18 @@ pub fn resolve_preset_alias(raw: &str) -> Option<&'static str> {
     }
     if has(&["scale", "chitin", "dragon", "reptile", "carapace", "shell", "lizard", "serpent"]) {
         return Some("scales_chitin");
+    }
+    if has(&["translucent_leaf", "petal", "blossom", "sakura", "flower", "subsurface_leaf"]) {
+        return Some("translucent_leaf");
+    }
+    if has(&["moat", "water", "pond", "river", "lagoon", "fountain_water"]) {
+        return Some("moat_water");
+    }
+    if has(&["stained_glass", "translucent_crystal", "arcane_crystal"]) {
+        return Some("translucent_crystal");
+    }
+    if has(&["banner", "tapestry", "pennant", "flag", "cloth_banner"]) {
+        return Some("cloth_banner");
     }
     if has(&["leaf", "leaves", "foliage", "moss", "grass", "vine", "bush", "canopy", "fern", "ivy"]) {
         return Some("foliage_leaf");

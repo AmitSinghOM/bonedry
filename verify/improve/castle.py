@@ -162,6 +162,24 @@ mesh_blueprint: blueprint.yml
 mesh_out: build/castle_mesh.glb
 mesh_tex_size: 512
 render_mode: none
+render_fx:
+  profile: castle
+  cascaded_shadows: true
+  albedo_maps: true
+  roughness_maps: true
+  ao_maps: true
+  gpu_instancing: true
+  translucent_leaves: true
+  particle_petals: true
+  cloth_simulation: true
+  screen_space_reflection: true
+  volumetric_fog: true
+  rim_light: true
+  motion_blur: true
+  bloom: true
+  subsurface_scattering: true
+  contact_shadows: true
+  aerial_perspective: true
 fps: 30
 clips: [idle]
 exports:

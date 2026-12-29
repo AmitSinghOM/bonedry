@@ -175,6 +175,14 @@ Every recipe in [`recipes/`](recipes/) declares its manifest, structural bounds,
 
 ---
 
+
+### 6. Next-Gen PBR Maps & Three.js Rendering FX (`fx_pipeline.mjs`)
+
+Every new asset manifest (`render_fx`) and the `castle` benchmark showcase consume a modular SwiftShader-safe WebGL/PBR rendering suite across `verify/web/fx_pipeline.mjs`, `verify/web/castle_shots_page.mjs`, `verify/web/shots_page.mjs`, and `verify/web/video_stage_page.mjs`:
+- **PBR Texture Maps (`kit/agentrig-kit/src/pbr.rs`, `glb.rs`, `hybrid_front.py`)**: Baked **Albedo maps** (`baseColorTexture`), **Roughness + Metallic maps** (`metallicRoughnessTexture`), **Ambient Occlusion / cavity maps** (`occlusionTexture`), and Sobel **Normal maps** (`25` canonical presets including `translucent_leaf`, `cloth_banner`, `moat_water`, and `translucent_crystal`).
+- **Real-Time Lighting & Shadows**: 3-tier **Cascaded Shadow Maps**, dedicated Fresnel **Rim Light**, **Contact Shadows**, **Volumetric Fog** (`FogExp2`) with additive **God-Ray light shafts**, and **Aerial Perspective**.
+- **Foliage, Particles & Surface FX**: **GPU Instancing** (`THREE.InstancedMesh`) for ground foliage & **Particle Petals**, backlit **Translucent Leaves** (subsurface scattering + leaf sway), real-time vertex **Cloth Simulation** (`sheen` + traveling wind wave on banners/capes/flags), depth-aware **Screen-Space Reflection (SSR)** on water/metals, shutter-velocity **Motion Blur**, and soft **HDR Bloom**.
+
 ## Benchmarks & Subsystem Comparison
 
 Crease-aware subdivision, volume-preserving Taubin smoothing (`λ=0.2863, μ=-0.3008`), and the comparison table below draw inspiration from [Sculta](https://github.com/wrong-nebula/sculta). Figures reflect measured AgentRig binaries, recipes, and CI pipelines.

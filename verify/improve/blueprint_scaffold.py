@@ -67,6 +67,10 @@ CANONICAL_PRESETS: tuple[str, ...] = (
     "bone_horn",
     "brick_masonry",
     "roof_slate",
+    "translucent_leaf",
+    "cloth_banner",
+    "moat_water",
+    "translucent_crystal",
 )
 
 _PRESET_SET = set(CANONICAL_PRESETS)
@@ -265,6 +269,10 @@ def resolve_preset_name(raw: str, *, archetype: str = "prop_creature") -> str:
         (("ceramic", "porcelain", "glass", "windshield", "clearcoat", "lacquer", "enamel", "gloss", "paint", "body_paint", "eye", "gem", "crystal", "window"), "ceramic_gloss"),
         (("fur", "pelt", "mane", "whisker", "fleece", "wool", "feather", "plume", "hair", "coat", "tabby", "calico", "tuxedo", "fluff"), "fur_coat"),
         (("scale", "chitin", "dragon", "reptile", "carapace", "shell", "lizard", "serpent", "wyvern"), "scales_chitin"),
+        (("translucent_leaf", "petal", "blossom", "sakura", "flower", "subsurface_leaf"), "translucent_leaf"),
+        (("moat", "water", "pond", "river", "lagoon", "fountain_water"), "moat_water"),
+        (("stained_glass", "translucent_crystal", "arcane_crystal"), "translucent_crystal"),
+        (("cloth_banner", "banner", "tapestry", "pennant"), "cloth_banner"),
         (("leaf", "leaves", "foliage", "moss", "grass", "vine", "bush", "canopy", "fern", "ivy", "plant", "hedge"), "foliage_leaf"),
         (("bone", "horn", "ivory", "claw", "hoof", "tooth", "teeth", "fang", "antler", "tusk", "beak", "skull"), "bone_horn"),
         (("brick", "terracotta", "cobble", "masonry"), "brick_masonry"),
@@ -2594,6 +2602,10 @@ def resolve_preset_name(raw: str, *, archetype: str = "prop_creature") -> str:
         (("ceramic", "porcelain", "glass", "windshield", "clearcoat", "lacquer", "enamel", "gloss", "paint", "body_paint", "eye", "gem", "crystal", "window"), "ceramic_gloss"),
         (("fur", "pelt", "mane", "whisker", "fleece", "wool", "feather", "plume", "hair", "coat", "tabby", "calico", "tuxedo", "fluff"), "fur_coat"),
         (("scale", "chitin", "dragon", "reptile", "carapace", "shell", "lizard", "serpent", "wyvern"), "scales_chitin"),
+        (("translucent_leaf", "petal", "blossom", "sakura", "flower", "subsurface_leaf"), "translucent_leaf"),
+        (("moat", "water", "pond", "river", "lagoon", "fountain_water"), "moat_water"),
+        (("stained_glass", "translucent_crystal", "arcane_crystal"), "translucent_crystal"),
+        (("cloth_banner", "banner", "tapestry", "pennant"), "cloth_banner"),
         (("leaf", "leaves", "foliage", "moss", "grass", "vine", "bush", "canopy", "fern", "ivy", "plant", "hedge"), "foliage_leaf"),
         (("bone", "horn", "ivory", "claw", "hoof", "tooth", "teeth", "fang", "antler", "tusk", "beak", "skull"), "bone_horn"),
         (("brick", "terracotta", "cobble", "masonry"), "brick_masonry"),
@@ -4858,6 +4870,48 @@ def snap_slightly_floating_parts(
 
 def _fmt3(x: float, y: float, z: float) -> str:
     return f"({x:.3f}, {y:.3f}, {z:.3f})"
+
+
+def synthesize_render_fx(archetype: str, name: str = "", brief: str = "") -> dict[str, Any]:
+    """Build deterministic PBR + rendering FX profile for manifest.yml (`render_fx`).
+
+    Any newly scaffolded asset declares the rendering capabilities it consumes in
+    Three.js / WebGL verification (`verify/web/fx_pipeline.mjs`), with `castle`
+    and `architecture` assets enabling the full next-gen suite.
+    """
+    blob = f"{name} {brief}".lower()
+    is_castle = archetype == "architecture" or any(
+        k in blob for k in ("castle", "fortress", "citadel", "palace", "cathedral", "tower", "keep")
+    )
+    is_botanical = _is_botanical_tree_subject(name, brief) or any(
+        k in blob for k in ("tree", "oak", "sakura", "blossom", "garden", "flower", "forest", "ivy", "leaf", "moss")
+    )
+    has_cloth = is_castle or any(
+        k in blob for k in ("banner", "flag", "cape", "cloak", "robe", "tabard", "knight", "wizard", "witch", "dress", "sail")
+    )
+    has_water_or_metal = is_castle or archetype == "biped" or any(
+        k in blob for k in ("moat", "water", "armor", "steel", "gold", "chrome", "car", "supercar", "crystal", "marble", "glass")
+    )
+    profile = "castle" if is_castle else ("foliage" if is_botanical else "character")
+    return {
+        "profile": profile,
+        "cascaded_shadows": bool(is_castle or is_botanical),
+        "albedo_maps": True,
+        "roughness_maps": True,
+        "ao_maps": True,
+        "gpu_instancing": bool(is_castle or is_botanical),
+        "translucent_leaves": bool(is_castle or is_botanical),
+        "particle_petals": bool(is_castle or is_botanical),
+        "cloth_simulation": bool(has_cloth),
+        "screen_space_reflection": bool(has_water_or_metal),
+        "volumetric_fog": bool(is_castle or is_botanical),
+        "rim_light": True,
+        "motion_blur": True,
+        "bloom": True,
+        "subsurface_scattering": True,
+        "contact_shadows": True,
+        "aerial_perspective": bool(is_castle or is_botanical),
+    }
 
 
 def synthesize_manifest(
@@ -5123,6 +5177,7 @@ def synthesize_manifest(
         "mesh_out": f"build/{slug}_mesh.glb",
         "mesh_tex_size": tex_sz,
         "render_mode": "architecture" if archetype == "architecture" else "character",
+        "render_fx": synthesize_render_fx(archetype, name, brief),
         "fps": 30,
         "clips": eff_clips,
         "expect": {
@@ -5267,7 +5322,7 @@ def _archetype_guidance(name: str, archetype: str, brief: str = "") -> str:
         return (
             f"Archetype: ARCHITECTURE ({name}).\n"
             "- Grounded foundation plinth resting cleanly at Z=0.0, facing +X (main gate/entrance on +X side), ~4.0-8.0m wide.\n"
-            "- Include: stone/brick foundation base, outer curtain walls + merlons/battlements, mirrored corner towers (`lathe`/`loft` cylinders with conical `roof_slate` spires + finials), central elevated keep/hall, recessed arched gatehouse with wooden door + iron portcullis bars + flanking torches/banners (`woven_cloth` / `emissive_accent`), and windows/buttresses.\n"
+            "- Include: stone/brick foundation base (`carved_stone` / `brick_masonry` albedo+roughness+AO), outer curtain walls + merlons/battlements, mirrored corner towers (`lathe`/`loft` cylinders with conical `roof_slate` spires + finials), central elevated keep/hall, recessed arched gatehouse with wooden door + iron portcullis bars + flanking torches/banners (`cloth_banner` for cloth simulation + `emissive_accent` for bloom), optional surrounding `moat_water` ring (SSR reflective), and exterior trees/bushes (`translucent_leaf` / `foliage_leaf`).\n"
             "- Ensure every tower, wall, roof, and crenelation overlaps cleanly into the structure below (zero floating roofs or bricks)."
         )
     if _is_vehicle_subject(name, brief):

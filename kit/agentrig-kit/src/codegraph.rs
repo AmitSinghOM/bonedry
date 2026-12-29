@@ -697,7 +697,7 @@ pub fn render_agent_map(index: &GraphIndex) -> String {
 
     s.push_str("## 3. Native Rust Binary (`kit/agentrig-kit`)\n\n");
     s.push_str("| Subcommand | Role |\n|---|---|\n");
-    s.push_str("| `sculpt` | Blueprint YAML/JSON -> `.glb` (11 SDF/CSG/botanical primitives, Loop subdiv, Taubin, 21 PBR presets) |\n");
+    s.push_str("| `sculpt` | Blueprint YAML/JSON -> `.glb` (11 SDF/CSG/botanical primitives, Loop subdiv, Taubin, 25 PBR presets) |\n");
     s.push_str("| `polish` | Weld marching-cubes seams, smooth normals, Taubin denoise, Mikktspace tangents |\n");
     s.push_str("| `graft` | Position/name-verified UV/tangent/PBR transfer onto mesh variants |\n");
     s.push_str("| `critic` | `<10ms` deterministic GLB geometry/skinning/grounding/symmetry audit |\n");

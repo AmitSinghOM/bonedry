@@ -14,7 +14,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { vendor, serve, launchBrowser } from './harness.mjs';
+import { vendor, serve, launchBrowser, readManifestFx } from './harness.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 
@@ -25,6 +25,7 @@ function parseArgs(argv) {
     else if (argv[i] === '--file') out.file = argv[++i];
     else if (argv[i] === '--outdir') out.outdir = argv[++i];
     else if (argv[i] === '--json') out.json = argv[++i];
+    else if (argv[i] === '--fx') out.fx = argv[++i];
     else if (argv[i] === '--timeout') out.timeout = Number(argv[++i]) * 1000;
   }
   return out;
@@ -60,7 +61,9 @@ async function main() {
     // same size so layout, clearances and any compositor fallback all stay exact.
     await page.setViewportSize({ width: 1280, height: 840 });
     page.on('pageerror', (e) => console.error(`[pageerror] ${e.message}`));
-    const url = `http://127.0.0.1:${server.address().port}/castle.html?glb=/glb`;
+    const fxSpec = args.fx || await readManifestFx(glbPath) || 'castle';
+    const fxParam = encodeURIComponent(typeof fxSpec === 'string' ? fxSpec : JSON.stringify(fxSpec));
+    const url = `http://127.0.0.1:${server.address().port}/castle.html?glb=/glb&fx=${fxParam}`;
     console.log(`castle views: ${basename(glbPath)}`);
     await page.goto(url, { waitUntil: 'domcontentloaded' });
 

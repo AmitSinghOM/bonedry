@@ -346,6 +346,7 @@ pub fn write_sculpted_glb(
                 }),
             );
             mat_obj.insert("normalTexture".into(), json!({ "index": nrm_tex }));
+            mat_obj.insert("occlusionTexture".into(), json!({ "index": mr_tex, "strength": 0.78 }));
             if let Some(em) = pbr.emissive {
                 if em[0].abs() > 1e-6 || em[1].abs() > 1e-6 || em[2].abs() > 1e-6 {
                     mat_obj.insert("emissiveFactor".into(), json!([em[0], em[1], em[2]]));
@@ -1269,7 +1270,7 @@ pub fn graft_glb(source_path: &Path, target_path: &Path) -> Result<GraftSummary,
                             }
                         }
                     }
-                    for tk in ["normalTexture", "emissiveTexture"] {
+                    for tk in ["normalTexture", "occlusionTexture", "emissiveTexture"] {
                         if let Some(src_ti) = src_mat
                             .get(tk)
                             .and_then(|v| v.get("index"))

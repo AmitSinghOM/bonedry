@@ -43,3 +43,22 @@ saved_points:
     view: beauty
     q: Does the castle island base rest solidly on the ground plane without floating?
     want: "yes"
+
+render_fx:
+  profile: castle
+  cascaded_shadows: true
+  albedo_maps: true
+  roughness_maps: true
+  ao_maps: true
+  gpu_instancing: true
+  translucent_leaves: true
+  particle_petals: true
+  cloth_simulation: true
+  screen_space_reflection: true
+  volumetric_fog: true
+  rim_light: true
+  motion_blur: true
+  bloom: true
+  subsurface_scattering: true
+  contact_shadows: true
+  aerial_perspective: true

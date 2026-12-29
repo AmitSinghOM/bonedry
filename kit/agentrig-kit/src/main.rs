@@ -1595,4 +1595,66 @@ parts:
         let _ = fs::remove_file(&raw_p);
         let _ = fs::remove_file(&out_p);
     }
+
+    #[test]
+    fn test_nextgen_pbr_presets_and_occlusion_texture() {
+        assert_eq!(blueprint::resolve_preset_alias("sakura_petal"), Some("translucent_leaf"));
+        assert_eq!(blueprint::resolve_preset_alias("royal_banner"), Some("cloth_banner"));
+        assert_eq!(blueprint::resolve_preset_alias("castle_moat_water"), Some("moat_water"));
+        assert_eq!(blueprint::resolve_preset_alias("stained_glass"), Some("translucent_crystal"));
+
+        let yaml = r#"
+version: 1
+asset:
+  name: fx_castle_props
+  category: architecture
+  ground_z: 0.0
+materials:
+  foliage:
+    preset: translucent_leaf
+  banner:
+    preset: cloth_banner
+  moat:
+    preset: moat_water
+parts:
+  - name: ivy_bush
+    primitive: beveled_box
+    material: foliage
+    at: [0.0, 0.0, 0.3]
+    size: [0.6, 0.6, 0.6]
+  - name: gate_banner
+    primitive: beveled_box
+    material: banner
+    at: [0.8, 0.0, 0.8]
+    size: [0.1, 0.4, 0.8]
+  - name: moat_surface
+    primitive: beveled_box
+    material: moat
+    at: [0.0, 1.0, 0.05]
+    size: [1.5, 0.8, 0.1]
+"#;
+        let bp = blueprint::Blueprint::parse(yaml, Some("yml")).expect("fx props parse");
+        let meshes = sculpt_blueprint(&bp);
+        let mut baked = std::collections::HashMap::new();
+        for (k, mspec) in &bp.materials {
+            baked.insert(k.clone(), pbr::bake_material(k, mspec, 64));
+        }
+        assert!(baked["foliage"].double_sided);
+        assert!(baked["banner"].double_sided);
+        assert!(!baked["moat"].double_sided);
+
+        let glb_p = tmp_path("nextgen_pbr_ao.glb");
+        write_sculpted_glb(&glb_p, &bp, &meshes, &baked).expect("write fx glb");
+        let doc = load_glb(&glb_p).expect("reload fx glb");
+        let mats = doc.doc["materials"].as_array().expect("materials");
+        assert_eq!(mats.len(), 3);
+        for m in mats {
+            let pbr = &m["pbrMetallicRoughness"];
+            assert!(pbr.get("baseColorTexture").is_some(), "missing baseColorTexture");
+            assert!(pbr.get("metallicRoughnessTexture").is_some(), "missing metallicRoughnessTexture");
+            assert!(m.get("normalTexture").is_some(), "missing normalTexture");
+            assert!(m.get("occlusionTexture").is_some(), "missing occlusionTexture");
+        }
+        let _ = fs::remove_file(&glb_p);
+    }
 }
