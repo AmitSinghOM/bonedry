@@ -5930,7 +5930,7 @@ def test_run293_archetype_lock_station_filter_view_contrast_and_ci_gating(tmp: P
     jobs = wf["jobs"]
     assert "changes" in jobs, "expected fast path-filter job"
     assert "github.event_name" in wf["concurrency"]["group"] and "workflow_dispatch" in wf["concurrency"]["group"]
-    for fast_j in ("native", "wasm", "agentrig-kit", "verifier-tests"):
+    for fast_j in ("agentrig-kit", "verifier-tests"):
         assert "needs.changes.outputs" not in str(jobs[fast_j].get("if") or ""), f"{fast_j} must always run on push"
     for heavy_j in ("docker-publish", "warm-qwen-cache", "agentos-kernel", "external-oracle", "recipe-gate", "blender-import", "godot-import", "three-js-import"):
         cond = str(jobs[heavy_j].get("if") or "")

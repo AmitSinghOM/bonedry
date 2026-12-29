@@ -26,6 +26,109 @@ SKILL_DOC = ROOT / "docs" / "agentrig" / "SKILL.md"
 
 DEFAULT_SYSTEM = """You edit generic AgentRig game & animation asset configurations cleanly."""
 
+
+def registry_constraints(path: Path | None = None) -> str:
+    """The engine constraints this repo learned by running it, as prompt context."""
+    import yaml
+
+    path = path or REGISTRY
+    if not path.exists():
+        return "(registry not found)"
+    raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    lines = []
+    for c in raw.get("constraints") or []:
+        for key, text in c.items():
+            lines.append(f"- {key}: {str(text).strip()}")
+    return "\n".join(lines)
+
+
+MICRO_CRAFT_CARD = """Compact craft & 5-stage workflow card (1B-1T safe):
+- 5-Stage Creation Order: (1) Understand appearance & save `design_spec.yml` checkpoints -> (2) Build & review bare `skeleton_blueprint.yml` end-to-end (audit + critic + turnaround render + vision) -> (3) Wrap sculpted mesh volumes locked to approved skeleton anchors -> (4) Polish skin, tone, and PBR material contrast without shifting geometry -> (5) Compare final renders against every Stage-1 saved point and repair misses.
+- Syntax: valid agentrig-kit YAML/JSON Blueprint (`version`, `asset`, `materials`, `parts`) or clean Python `meshkit` module.
+- Space: Z-up meters, `+X` forward, `+Y` left, `-Y` right, `Z = 0` ground, positive `+Z_local` limb sockets.
+- Euler XYZ (`R=Rz*Ry*Rx`) for local `+Z` (`loft`/`cone`/`capsule`/`lathe`): UP `+Z`=[0,0,0], DOWN `-Z`=[0,180,0], FORWARD `+X`=[0,90,0], BACKWARD `-X`=[0,-90,0] (tails/exhausts!), OUTWARD LEFT `+Y`=[-90,0,0] (wings/arms/fins!).
+- Skeleton & silhouette: lift legged torsos off ground (`torso_bottom_z >= 0.25*H`), upright biped shoulders are wider along Y than chest depth X while horizontal creatures are longer along X than Y, use `extrude_poly`/`beveled_box` for flat membranes/fins (NEVER `lathe`), and set `mirror_y: true` ONLY on left (`+Y`) parts."""
+
+
+def skill_craft_context(skill_doc: Path | None = None, skill_state: Path | None = None,
+                        extra_lessons: str = "", rig_family: str = "",
+                        compact: bool = False) -> str:
+    """Compact generic craft rules (SKILL.md) + evolved cross-asset archetypes/part rules (skills/state.yml).
+
+    When ``compact=True`` (used for local CPU GGUF models), trims verbose prose so prompts stay
+    fast on CPU prefill while keeping MICRO_CRAFT_CARD, the Euler axis table, and recent lessons.
+    """
+    import yaml
+    import skill_state as sk
+
+    chunks: list[str] = [MICRO_CRAFT_CARD]
+    sdoc = skill_doc or SKILL_DOC
+    if sdoc.exists():
+        txt = sdoc.read_text(encoding="utf-8", errors="replace")
+        marker = "## Authoring Paid-Asset Quality 3D Models"
+        if marker in txt:
+            section = txt.split(marker, 1)[1]
+            for end_marker in ("## Rust Companion", "## Recipe Contract"):
+                if end_marker in section:
+                    section = section.split(end_marker, 1)[0]
+                    break
+            sec_limit = 2200 if compact else 7500
+            chunks.append("3D craft & modeling contract (from SKILL.md):\n" + section.strip()[:sec_limit])
+        if not compact:
+            evolved = sk.extract_evolved_section(txt)
+            if evolved:
+                chunks.append("Evolved cross-asset field knowledge (from SKILL.md):\n" + evolved[:2000])
+
+    state_file = skill_state
+    if state_file is None and os.environ.get("AGENTRIG_SKILL_STATE"):
+        state_file = Path(os.environ["AGENTRIG_SKILL_STATE"])
+    if state_file is None:
+        default_state = ROOT / "skills" / "state.yml"
+        if default_state.exists():
+            state_file = default_state
+
+    lessons: list[str] = []
+    st: dict = {}
+    if state_file is not None and state_file.exists():
+        try:
+            st = yaml.safe_load(state_file.read_text(encoding="utf-8")) or {}
+            lessons = [str(l) for l in (st.get("lessons") or [])[-12:] if l]
+        except Exception:  # noqa: BLE001
+            st = {}
+            lessons = []
+
+    if st and not compact:
+        structured = sk.format_prompt_knowledge(st, rig_family=rig_family)
+        if structured:
+            chunks.append(structured)
+
+    if extra_lessons:
+        for ln in extra_lessons.splitlines():
+            s = ln.lstrip("- ").strip()
+            if s and s not in lessons:
+                lessons.append(s)
+
+    if lessons:
+        max_l = 6 if compact else 12
+        chunks.append("Proven craft lessons learned across prior assets:\n"
+                      + "\n".join(f"- {l}" for l in lessons[-max_l:]))
+    return "\n\n".join(chunks)
+
+
+_SAFE_MESH_IMPORTS = frozenset({
+    "__future__", "math", "sys", "os", "pathlib", "json", "argparse", "dataclasses",
+    "typing", "itertools", "functools", "collections", "random", "copy",
+    "re", "struct", "numpy", "verify", "meshkit", "mesh_common",
+})
+_FORBIDDEN_MESH_CALLS = frozenset({
+    "eval", "exec", "compile", "__import__", "breakpoint", "input",
+})
+_FORBIDDEN_OS_ATTRS = frozenset({
+    "system", "popen", "spawnl", "spawnv", "execv", "execl", "fork",
+    "kill", "remove", "unlink", "rmdir", "removedirs", "rename", "replace",
+    "chmod", "chown", "environ", "putenv", "unsetenv",
+})
+
 def validate_mesh_python_ast(code: str) -> tuple[bool, str]:
     """Validate LLM-authored `mesh.py` via AST: enforce safe import allowlist, block shell/network/exec,
     and require a real `def main(...)` function plus a real `write_glb(...)` call (never comments).

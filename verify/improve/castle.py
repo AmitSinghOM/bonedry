@@ -452,6 +452,125 @@ def make_recipe(dest: Path, script: str, recipe_id: str,
     return dest
 
 
+def score(gate: dict, godot: dict, judge: dict, *, godot_interior: bool = True) -> tuple[int, dict]:
+    """0-100 from the oracles, plus the breakdown for the report.
+
+    For enterable architecture (`godot_interior=True`), grades gate + vision judge +
+    Godot interior passability/volume + mesh richness. For general rigged/animated
+    game assets (`godot_interior=False`), reallocates the interior weights to vision
+    craft and structural/animation richness.
+    """
+    parts: dict = {}
+    total = 0
+    gate_ok = gate.get("status") == "PASS"
+    checks = [c for c in (judge.get("checks") or []) if not c.get("canary")]
+    passed = sum(1 for c in checks if c.get("ok"))
+    detail = int(gate.get("parts") or gate.get("meshes") or 0)
+
+    if not godot_interior:
+        parts["gate"] = 30 if gate_ok else 0
+        parts["judge"] = round(50 * passed / len(checks)) if checks else 0
+        parts["detail"] = round(20 * min(detail / 25.0, 1.0))
+        total = parts["gate"] + parts["judge"] + parts["detail"]
+        parts["_facts"] = {
+            "gate_ok": gate_ok, "judge_passed": passed,
+            "judge_total": len(checks), "parts": detail,
+        }
+        return total, parts
+
+    parts["gate"] = SCORE_WEIGHTS["gate"] if gate_ok else 0
+    total += parts["gate"]
+
+    parts["judge"] = (round(SCORE_WEIGHTS["judge"] * passed / len(checks))
+                      if checks else 0)
+    total += parts["judge"]
+
+    passable = bool(godot.get("passable"))
+    interior = float(godot.get("interior_m3") or 0.0)
+    headroom = float(godot.get("headroom_m") or 0.0)
+    parts["passable"] = SCORE_WEIGHTS["passable"] if passable else 0
+    total += parts["passable"]
+    parts["interior"] = round(SCORE_WEIGHTS["interior"] * min(interior / 500.0, 1.0))
+    total += parts["interior"]
+
+    parts["detail"] = round(SCORE_WEIGHTS["detail"] * min(detail / 60.0, 1.0))
+    total += parts["detail"]
+
+    parts["_facts"] = {"gate_ok": gate_ok, "judge_passed": passed,
+                       "judge_total": len(checks), "interior_m3": round(interior, 1),
+                       "headroom_m": round(headroom, 2),
+                       "largest_room_span_m": godot.get("largest_room_span_m"),
+                       "doorway_accessible": godot.get("doorway_accessible"),
+                       "extent_m": godot.get("extent_m"),
+                       "parts": detail, "vertices": godot.get("vertices")}
+    return total, parts
+
+
+def find_godot() -> str | None:
+    """The Godot binary, from env vars or the PATH, or None."""
+    import os
+    import shutil
+
+    for env_name in ("AGENTRIG_GODOT", "GODOT_BIN"):
+        for path in os.environ.get(env_name, "").split(os.pathsep):
+            if path and Path(path).exists():
+                return path
+    for name in ("Godot", "godot", "godot4", "Godot_v4.4-stable_linux.x86_64"):
+        path = shutil.which(name)
+        if path:
+            return path
+    return None
+
+
+def measure_godot(glb: Path, project: Path) -> dict:
+    """Import the export into a scratch Godot project and measure it headless.
+
+    Godot cannot screenshot in --headless, so the interior is graded by
+    geometry rather than by pixels. Returns {} when no Godot binary is
+    available (a laptop without Godot simply gets no interior score, and the
+    report says so) rather than inventing numbers.
+    """
+    import shutil
+
+    godot = find_godot()
+    if godot is None:
+        return {}
+    project = Path(project)
+    project.mkdir(parents=True, exist_ok=True)
+    (project / "project.godot").write_text(
+        'config_version=5\n\n[application]\nconfig/name="AgentRigCastleMeasure"\n\n'
+        '[rendering]\nrenderer/rendering_method="gl_compatibility"\n',
+        encoding="utf-8")
+    assets = project / "assets"
+    assets.mkdir(exist_ok=True)
+    shutil.copy2(glb, assets / "castle.glb")
+    shutil.copy2(ROOT / "verify" / "godot" / "castle_measure.gd",
+                 project / "castle_measure.gd")
+    env_marker = assets / "castle.glb.import"
+
+    def run(extra: list[str]) -> subprocess.CompletedProcess:
+        return subprocess.run([godot, "--headless", "--path", str(project),
+                               "--quit-after", "400"] + extra,
+                              capture_output=True, text=True, timeout=900)
+
+    if not env_marker.exists():
+        proc = run(["--import"])
+        if not env_marker.exists():
+            print("godot import produced no sidecar; last stderr:\n"
+                  + proc.stderr[-500:])
+            return {}
+    proc = run(["--script", "res://castle_measure.gd", "--",
+                "--file", "res://assets/castle.glb", "--out", "res://measure.json"])
+    measure = project / "measure.json"
+    if not measure.exists():
+        print("godot measurement produced no report; last stdout:\n" + proc.stdout[-500:])
+        return {}
+    try:
+        return json.loads(measure.read_text(encoding="utf-8"))
+    except json.JSONDecodeError:
+        return {}
+
+
 def views(glb: Path, outdir: Path) -> list[Path]:
     """Named camera views through the export: a labelled sheet plus one PNG per view.
 
