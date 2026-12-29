@@ -93,12 +93,15 @@ pareto_frontier: []
 part_craft_rules: {}
 promotion_log: []
 recipes:
+  medussa_head/v1:
+    score: 11
+    winner: base
   oak_tree/v1:
     judge_class: local_cpu_vlm
     judge_model: qwen3-vl-local
     score: 12
     winner: base
-run: 10
+run: 11
 skeleton_archetypes:
   creature:
     best_score: 91.0
@@ -108,8 +111,8 @@ skeleton_archetypes:
     - oak_tree/v1
     rig_type: creature
   prop_creature:
-    best_quality: 62.96
-    best_score: 12/12
+    best_quality: 82.25
+    best_score: 11/12
     clips_count: 1
     locked_parts: 0
     rig_mode: rigid
@@ -118,6 +121,7 @@ skeleton_archetypes:
       swap only modular outer parts for new characters.
     total_parts: 17
     verified_recipes:
+    - medussa_head/v1
     - oak_tree/v1
-stage: castle
+stage: packs
 version: 2
