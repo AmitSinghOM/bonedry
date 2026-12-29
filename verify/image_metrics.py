@@ -11,11 +11,50 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
+import shutil
 import struct
+import subprocess
 import sys
 import zlib
 from pathlib import Path
 from typing import Any
+
+def _find_kit_bin() -> Path | None:
+    root = Path(__file__).resolve().parent.parent
+    for cand in (
+        os.environ.get("AGENTRIG_KIT_BIN", ""),
+        str(root / "kit" / "target" / "release" / "agentrig-kit"),
+        str(root / "kit" / "target" / "debug" / "agentrig-kit"),
+        shutil.which("agentrig-kit") or "",
+    ):
+        if cand and Path(cand).is_file():
+            return Path(cand)
+    return None
+
+
+def _run_rust_metrics(args: list[str]) -> dict[str, Any] | None:
+    if str(os.environ.get("AGENTRIG_DISABLE_RUST_METRICS", "")).lower() in ("1", "true", "yes"):
+        return None
+    kit = _find_kit_bin()
+    if kit is None:
+        return None
+    try:
+        proc = subprocess.run(
+            [str(kit), "metrics", *args, "--json"],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+        if proc.returncode == 0 and proc.stdout.strip():
+            data = json.loads(proc.stdout)
+            if isinstance(data, dict):
+                return data
+    except Exception:  # noqa: BLE001
+        return None
+    return None
+
 
 try:
     import numpy as np
@@ -277,7 +316,11 @@ def compare_arrays(arr_a: Any, arr_b: Any, *, pixel_tol: float = 12.0) -> dict[s
 
 
 def compare_images(img_a: Path, img_b: Path, *, pixel_tol: float = 12.0) -> dict[str, Any]:
-    """Compare two PNG files deterministically (SSIM, PSNR, ΔE, Silhouette IoU)."""
+    """Compare two PNG files deterministically (Rust `agentrig-kit metrics` fast-path + Python fallback)."""
+    if img_a.suffix.lower() == ".png" and img_b.suffix.lower() == ".png":
+        rust_res = _run_rust_metrics(["--a", str(img_a), "--b", str(img_b), "--pixel-tol", str(pixel_tol)])
+        if rust_res is not None and "ssim" in rust_res:
+            return rust_res
     return compare_arrays(load_rgb_array(img_a), load_rgb_array(img_b), pixel_tol=pixel_tol)
 
 
@@ -325,6 +368,10 @@ def _crop_foreground_box(arr: Any) -> tuple[Any, float]:
 
 def compare_foreground_to_reference(render_png: Path, ref_png: Path, *, size: int = 128) -> dict[str, Any]:
     """Compare foreground-cropped render against foreground-cropped reference (handles framed studio/photo refs)."""
+    if render_png.suffix.lower() == ".png" and ref_png.suffix.lower() == ".png":
+        rust_fg = _run_rust_metrics(["--a", str(render_png), "--b", str(ref_png), "--foreground", "--fg-size", str(size)])
+        if rust_fg is not None and "fg_similarity_score_0_100" in rust_fg:
+            return rust_fg
     a_raw = load_rgb_array(render_png)
     b_raw = load_rgb_array(ref_png)
     a_crop, a_ar = _crop_foreground_box(a_raw)

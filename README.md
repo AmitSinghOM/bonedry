@@ -68,6 +68,47 @@ Open **Actions → AgentRig → Run workflow** and configure:
 
 ---
 
+---
+
+## AI Context & Zero-Token-Waste Codebase Map
+
+> **For fresh AI sessions (or after context compaction):** Read this section + [`docs/AGENT_MAP.md`](docs/AGENT_MAP.md) first. You do **not** need to scan dozens of files to understand AgentRig.
+
+### 1. CodeGraph (`agentrig-kit graph`) & Pre-Indexed Repo Map
+Inspired by [CodeGraph](https://github.com/colbymchenry/codegraph), AgentRig builds its symbol + dependency graph directly inside pure-Rust `agentrig-kit` (`kit/agentrig-kit/src/codegraph.rs`, zero extra dependencies):
+- [`docs/AGENT_MAP.md`](docs/AGENT_MAP.md) — **Caveman-dense architectural map**: language mix, pipeline arrows, native Rust commands, top 18 hotspot files with exact `path:line` anchors, and subsystem file index.
+- [`docs/CODEGRAPH.json`](docs/CODEGRAPH.json) — Machine-readable symbol definitions, imports, and resolved cross-file edges across all **111 source files** (`.rs`, `.py`, `.mjs`, `.js`, `.ts`, `.gd`, `.cs`, `.sh`).
+```bash
+# Instant symbol / caller / file lookup (<20 ms)
+kit/target/release/agentrig-kit graph query handoff_reason_then_local --json
+# Refresh CODEGRAPH.json + AGENT_MAP.md + check Rust-vs-Python LOC ratio
+kit/target/release/agentrig-kit graph index --root .
+```
+
+### 2. Caveman AI-to-AI Compression (`agentrig-kit caveman` + `cloud_local_handoff.py`)
+Adapted from [Caveman](https://github.com/JuliusBrussee/caveman), **Caveman Mode** removes articles/filler while preserving **code blocks, inline symbols, coordinates (`[x, y, z]`), paths, CLI flags, numbers, URLs, and negations (`never`, `not`, `no`, `only`)** verbatim:
+- **Cloud -> Local Handoff:** When `AGENTRIG_SPLIT_CLOUD_LOCAL=1` (`--split-cloud-local`), the Cloud Reasoner writes a terse implementation plan -> `caveman_compress_text()` compresses it (`AGENTRIG_CAVEMAN_MODE=full|ultra|lite|off`) before sending to the compact `4096`-ctx Local 4B Worker -> local worker compiles strict JSON/Python/text (`thinking=False`) -> deterministic validator checks + Cloud fallback if invalid.
+```bash
+kit/target/release/agentrig-kit caveman --mode full --in plan.md --json
+```
+
+### 3. End-to-End Execution Map (Every Stage -> Exact File)
+
+| Stage / Job | Key Entrypoints | Inputs -> Outputs |
+|---|---|---|
+| **0. Preflight / Env** | `verify/improve/local_gen3d.py --probe`, `kit/agentrig-kit/src/codegraph.rs` | Detects GPU/MPS/CPU 3D backends, Blender, `gltf-validator`; `graph`/`caveman`/`metrics` CLI |
+| **1. Neural 3D Front-End** | `verify/improve/local_gen3d.py`, `hybrid_front.py`, `scripts/runners/triposr_fast.py` | Reference image -> mesh (`+Y` up / `+X` front) -> Rust `agentrig-kit polish` -> Sobel `normalTexture` GLB |
+| **2. Direct-Mesh Scaffold** | `verify/improve/blueprint_scaffold.py`, `assembly_line.py`, `surgical_repair.py`, `rig_styles.py` | Text/ref -> `design_spec.yml` -> micro-zone `blueprint.yml` -> `agentrig-kit sculpt` + `critic` -> `.glb` |
+| **3. Cloud/Local LLM Layer** | `verify/improve/providers.py`, `providers.yml`, `cloud_local_handoff.py` | Hybrid NIM Cloud Reasoner + Caveman plan compression -> local `llama-server` `:8080/v1` / NeuralSplice `:18092/v1` |
+| **4. Multi-Engine Verify Gate** | `verify/run_pipeline.py`, `glb_validate.py`, `scene_precheck.py`, `image_metrics.py`, `judge_vision.py` | `.glb` -> Khronos `glTF-Validator` + headless Blender/Godot 4/Three.js + Rust `metrics` SSIM/ΔE/IoU + VLM `ref_vs_render.png` |
+| **5. Hill-Climb & Skill Eval** | `verify/improve/run_improve.py`, `decide.py`, `reward_models.py`, `skill_eval.py` | Multi-round mutations (`>=98` part lock) + `improve-promote` PR + `docs/agentrig/evals/evals.json` |
+| **6. CI Workflows** | `.github/workflows/ci.yml`, `.github/workflows/agentrig.yml` | `CI` (`cargo test` kit + os, Python compileall); `AgentRig` (`agentrig-kit`, `agentos-kernel`, `verifier-tests`, matrix `improve-loop` -> PR) |
+
+### 4. Pure-Rust Expansion (`kit/agentrig-kit`) vs. External Compilers (`anomalyco/blood`)
+AgentRig began ~60% Rust and grew Python verification tooling to ~80% of LOC while leaving Rust at ~15.6% (**11,904 LOC across 21 files**). To claw hot paths back into native static Rust **without** taking a brittle dependency on an experimental compiler like [Blood](https://github.com/anomalyco/blood) (pre-alpha toolchain/ABI instability would break automated CI runners), AgentRig adopts Blood's core systems discipline directly inside **`kit/agentrig-kit`**:
+- Unified single-binary native toolset (`sculpt`, `polish`, `graft`, `critic`, `schema`, `graph`, `caveman`, `metrics`) built with zero extra Crate dependencies (`flate2`, `serde`, `serde_json`, `serde_yaml`, `indexmap`).
+- Deterministic PNG pixel/SSIM/Lab ΔE/Silhouette IoU comparison (`imgmetrics.rs`), AST/symbol graph indexing (`codegraph.rs`), and AI-to-AI Caveman compression (`caveman.rs`) now execute natively in Rust with transparent Python fallbacks.
+
 ## CI-Generated Showcase
 
 Every image and `.glb` below was generated, verified, and rendered in headless Chromium ([`verify/web/render_shots.mjs`](verify/web/render_shots.mjs)) by CI — never exported by hand.
@@ -103,6 +144,9 @@ Exported `.glb` models live in [`docs/assets/models/`](docs/assets/models/) and 
 | `agentrig-kit graft` | Position-verified, permutation-safe UV/tangent/PBR transfer matched by normalized mesh name + centroid/extents and spatial hash. |
 | `agentrig-kit critic` | Runs in `<10 ms` to audit finite attributes, unit normals, degenerate triangles, skinning weights, `Z=0` grounding, floating `attach_to` gaps, and symmetry; emits structured `findings[]` and `score_0_100`. |
 | `agentrig-kit schema` | Outputs a compact token-light cheat sheet (`--compact`) for LLM prompts or a full JSON Schema (`--json-schema`). |
+| `agentrig-kit graph` | Static multi-language CodeGraph (`index`, `query <symbol> --json`, `stats`) writing `docs/CODEGRAPH.json` + Caveman `docs/AGENT_MAP.md` so AI sessions orient in `<20 ms` without repo-wide grep loops. |
+| `agentrig-kit caveman` | Deterministic AI-to-AI prompt/plan compressor (`--mode lite\|full\|ultra`) shrinking prose ~25–50% while preserving fenced code blocks, paths, coordinates, CLI flags, URLs, and negations verbatim. |
+| `agentrig-kit metrics` | Pure-Rust 8-bit PNG decoder (`flate2`) computing exact SSIM, PSNR, CIE76 Lab ΔE, foreground silhouette IoU, and pixel-diff ratios (`verify/image_metrics.py` native fast-path). |
 
 ### 2. Multi-Engine Verification & Reference Fidelity Gate
 

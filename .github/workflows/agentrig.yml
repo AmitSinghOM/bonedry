@@ -280,6 +280,7 @@ jobs:
           python3 verify/test_improve.py
           python3 verify/test_scaffold_intelligence.py
           python3 verify/test_cloud_local_handoff.py
+          python3 verify/test_rust_accelerators.py
       - name: Surgical Stage-2 blueprint repair loop converges
         run: python verify/test_surgical_repair.py
       - name: Improve-loop ratchet (best never drops, WIP checkpoints, resume)

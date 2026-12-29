@@ -27,9 +27,12 @@ import ast
 import json
 import os
 import re
+import shutil
+import subprocess
 import time
 import urllib.request
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Callable
 
 LOCAL_WORKER_TAG = "[AGENTRIG_LOCAL_WORKER_CONTRACT]"
@@ -115,6 +118,174 @@ def apply_local_worker_instructions(
     else:
         out.insert(0, {"role": "system", "content": guard})
     return out
+
+
+
+
+_CAVEMAN_PROTECTED_WORDS = frozenset({
+    "not", "no", "never", "none", "nothing", "zero", "must", "always", "only",
+    "without", "unless", "except", "before", "after", "above", "below",
+    "min", "max", "exact", "exactly", "verbatim", "if", "else", "and", "or",
+    "to", "for", "from", "by", "with", "on", "in", "at", "of", "into", "onto",
+    "per", "vs", "via", "warn", "error", "fail", "all", "every", "any",
+})
+
+_CAVEMAN_PHRASES = (
+    (re.compile(r"\bdue to the fact that\b", re.I), "because"),
+    (re.compile(r"\bfor the purpose of\b", re.I), "for"),
+    (re.compile(r"\bthat can be used to\b", re.I), "to"),
+    (re.compile(r"\bit is important to\b", re.I), "must"),
+    (re.compile(r"\bkeep in mind that\b", re.I), ""),
+    (re.compile(r"\bplease note that\b", re.I), ""),
+    (re.compile(r"\bmake sure that\b", re.I), "ensure"),
+    (re.compile(r"\bmake sure to\b", re.I), "ensure"),
+    (re.compile(r"\bmake sure\b", re.I), "ensure"),
+    (re.compile(r"\bbe sure to\b", re.I), ""),
+    (re.compile(r"\bin order to\b", re.I), "to"),
+    (re.compile(r"\bas well as\b", re.I), "+"),
+    (re.compile(r"\bthis means that\b", re.I), "->"),
+    (re.compile(r"\b(?:in addition|furthermore|essentially|basically),?", re.I), ""),
+    (re.compile(r"\b(?:you should|we should|there are|there is|you are|I will|let us)\s+", re.I), ""),
+)
+
+_CAVEMAN_DROP_LITE = frozenset({"please", "just", "really", "quite", "rather", "simply", "actually", "currently", "specifically"})
+_CAVEMAN_DROP_FULL = _CAVEMAN_DROP_LITE | frozenset({"the", "a", "an", "is", "are", "was", "were", "be", "been", "being", "that", "which"})
+_CAVEMAN_DROP_ULTRA = _CAVEMAN_DROP_FULL | frozenset({"also", "then", "typically", "generally", "overall"})
+
+_SPAN_RE = re.compile(
+    r"(```[\s\S]*?```"
+    r"|`[^`\n]+`"
+    r"|https?://[^\s)\]>\"']+"
+    r"|\[(?=[^\]\n]*(?:\d|\"|:|=))[^\]\n]{1,240}\](?!\()"
+    r"|\{(?=[^}\n]*(?:\d|\"|:|=))[^}\n]{1,240}\}"
+    r"|(?:^|(?<=[\s(=:,]))(?:--[A-Za-z0-9_-]+|[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+|[A-Z0-9_]{4,}|[^\s),;]*\d[^\s),;]*))",
+    re.M,
+)
+
+
+def _find_kit_bin() -> Path | None:
+    root = Path(__file__).resolve().parent.parent.parent
+    for cand in (
+        os.environ.get("AGENTRIG_KIT_BIN", ""),
+        str(root / "kit" / "target" / "release" / "agentrig-kit"),
+        str(root / "kit" / "target" / "debug" / "agentrig-kit"),
+        shutil.which("agentrig-kit") or "",
+    ):
+        if cand and Path(cand).is_file():
+            return Path(cand)
+    return None
+
+
+def _caveman_compress_py(text: str, *, mode: str = "full") -> tuple[str, dict[str, Any]]:
+    orig_chars = len(text)
+    if not text.strip():
+        return text, {"mode": mode, "orig_chars": orig_chars, "comp_chars": orig_chars, "saved_pct": 0.0, "engine": "python"}
+    prefix = "CVMSPANA"
+    while prefix in text:
+        prefix += "X"
+    spans: list[str] = []
+
+    def _mask(m: re.Match[str]) -> str:
+        idx = len(spans)
+        spans.append(m.group(0))
+        return f"{prefix}{idx}Z"
+
+    masked = _SPAN_RE.sub(_mask, text)
+    drop_set = _CAVEMAN_DROP_LITE if mode == "lite" else (_CAVEMAN_DROP_ULTRA if mode == "ultra" else _CAVEMAN_DROP_FULL)
+
+    out_lines: list[str] = []
+    prev_blank = False
+    for raw_line in masked.splitlines():
+        indent_len = len(raw_line) - len(raw_line.lstrip(" \t"))
+        indent = raw_line[:indent_len]
+        body = raw_line[indent_len:]
+        if body.startswith(("|---", "```")):
+            out_lines.append(raw_line)
+            prev_blank = False
+            continue
+        for pat, rep in _CAVEMAN_PHRASES:
+            body = pat.sub(rep, body)
+        tokens = re.split(r"(\s+)", body)
+        kept: list[str] = []
+        plain_words = [t for t in tokens if t and not t.isspace()]
+        wpos = 0
+        for tok in tokens:
+            if not tok or tok.isspace():
+                kept.append(tok)
+                continue
+            prev = plain_words[wpos - 1] if wpos > 0 else ""
+            nxt = plain_words[wpos + 1] if wpos + 1 < len(plain_words) else ""
+            wpos += 1
+            if prefix in tok:
+                kept.append(tok)
+                continue
+            low = tok.lower()
+            if tok == "A":
+                at_sent_start = (wpos == 1) or prev.endswith((".", "!", "?", ":"))
+                if not (at_sent_start and nxt and nxt[0].islower()):
+                    kept.append(tok)
+                    continue
+            if tok.isalpha() and low not in _CAVEMAN_PROTECTED_WORDS and low in drop_set:
+                continue
+            if mode == "ultra" and low in ("will", "would", "could", "should", "can") and nxt.lower() not in ("not", "never", "only"):
+                continue
+            kept.append(tok)
+        clean_body = re.sub(r" {2,}", " ", "".join(kept)).strip()
+        clean_body = re.sub(r" +([,.;:)])", r"\1", clean_body)
+        if not clean_body:
+            if not prev_blank and out_lines:
+                out_lines.append("")
+            prev_blank = True
+        else:
+            out_lines.append(f"{indent}{clean_body}")
+            prev_blank = False
+    while out_lines and not out_lines[-1]:
+        out_lines.pop()
+
+    restored = "\n".join(out_lines)
+    for idx, val in enumerate(spans):
+        restored = restored.replace(f"{prefix}{idx}Z", val, 1)
+
+    comp_chars = len(restored)
+    saved_pct = round(((orig_chars - comp_chars) / orig_chars) * 100.0, 1) if orig_chars else 0.0
+    return restored, {
+        "mode": mode,
+        "orig_chars": orig_chars,
+        "comp_chars": comp_chars,
+        "saved_pct": saved_pct,
+        "preserved_spans": len(spans),
+        "engine": "python",
+    }
+
+
+def caveman_compress_text(text: str, *, mode: str | None = None) -> tuple[str, dict[str, Any]]:
+    """Compress AI-to-AI plans/prompts using Caveman rules (Rust fast-path + Python fallback)."""
+    eff_mode = str(mode or os.environ.get("AGENTRIG_CAVEMAN_MODE", "full") or "full").strip().lower()
+    if eff_mode == "off":
+        n = len(text)
+        return text, {"mode": "off", "orig_chars": n, "comp_chars": n, "saved_pct": 0.0, "engine": "off"}
+    if eff_mode not in ("lite", "full", "ultra"):
+        eff_mode = "full"
+    kit = _find_kit_bin()
+    if kit is not None:
+        try:
+            proc = subprocess.run(
+                [str(kit), "caveman", "--mode", eff_mode, "--json"],
+                input=text,
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
+            )
+            if proc.returncode == 0 and proc.stdout.strip():
+                data = json.loads(proc.stdout)
+                if isinstance(data, dict) and isinstance(data.get("text"), str):
+                    st = dict(data.get("stats") or {})
+                    st["engine"] = "rust"
+                    return data["text"], st
+        except Exception:  # noqa: BLE001
+            pass
+    return _caveman_compress_py(text, mode=eff_mode)
 
 
 @dataclass(frozen=True)
@@ -303,10 +474,10 @@ class CloudLocalHandoff:
             plan_sys = (
                 (planner_system.strip() + "\n\n") if planner_system.strip() else ""
             ) + (
-                "ROLE: Cloud Reasoner & Architect. Write ONLY a concise, exact "
-                "implementation plan specifying concrete steps, exact part names, "
-                "coordinates, sizes, rotations, materials, or edits so a compact "
-                "local worker model can serialize the final deliverable without guessing."
+                "ROLE: Cloud Reasoner & Architect. Write ONLY a terse Caveman-dense "
+                "implementation plan (drop articles/filler; KEEP exact part names, "
+                "coordinates, sizes, rotations, materials, primitives, and negations verbatim) "
+                "so a compact local worker model can serialize the final deliverable cleanly."
             )
             plan_req = (
                 f"{task_prompt.strip()}\n\n"
@@ -330,7 +501,10 @@ class CloudLocalHandoff:
                 "failed": bool(plan_err),
                 **({"error": plan_err} if plan_err else {}),
             })
-            plan_txt = _strip_reasoning(plan_raw)
+            plan_raw_clean = _strip_reasoning(plan_raw)
+            plan_txt, plan_comp_stats = caveman_compress_text(plan_raw_clean)
+            if stages:
+                stages[-1]["caveman"] = plan_comp_stats
 
             # Stage 2: Gate / Scorer
             if plan_err or not plan_txt:
@@ -399,6 +573,7 @@ class CloudLocalHandoff:
                         "reason": decision.reason,
                         "confidence": decision.confidence,
                         "latency_ms": round((time.perf_counter() - started) * 1000.0, 1),
+                        "plan_caveman": plan_comp_stats,
                         "stages": stages,
                     }
                     return w_clean, meta

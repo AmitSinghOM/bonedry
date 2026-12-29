@@ -210,6 +210,48 @@ def test_providers_and_decide_integration_when_yaml_available() -> None:
             os.environ["AGENTRIG_SPLIT_CLOUD_LOCAL"] = prev
 
 
+
+
+def test_caveman_compression_preserves_technical_tokens_and_cuts_plan_size() -> None:
+    verbose_plan = (
+        "In order to build the supercar asset, you should make sure that the chassis_base box "
+        "is grounded at [0.0, 0.0, 0.4] and never remove `wheel_FL`. "
+        "Please note that you must mirror the wheel along the Y axis using --split-cloud-local "
+        "and keep Variant A untouched."
+    )
+    comp, stats = handoff.caveman_compress_text(verbose_plan, mode="full")
+    assert stats["saved_pct"] >= 20.0, stats
+    assert "[0.0, 0.0, 0.4]" in comp, comp
+    assert "`wheel_FL`" in comp, comp
+    assert "--split-cloud-local" in comp, comp
+    assert "never" in comp, comp
+    assert "Variant A" in comp, comp
+
+    # Also test end-to-end Cloud->Local plan gets Caveman-compressed before worker sees it
+    def cloud_fn(msgs, kw):
+        if "implementation plan" in msgs[-1]["content"].lower():
+            return "In order to construct the statue, please make sure that the plinth is a box at [0.0, 0.0, 0.25] and never tilt the bust."
+        return '{"ok": true}'
+
+    seen_worker_msgs = []
+    def worker_fn(msgs, kw):
+        seen_worker_msgs.append(msgs[-1]["content"])
+        return '{"ok": true, "plinth": [0.0, 0.0, 0.25]}'
+
+    cloud = _FakeModel("deepseek-ai/deepseek-v3.2", cloud_fn)
+    worker = _FakeModel("qwen3-vl-local", worker_fn, base_url="http://127.0.0.1:8080/v1")
+    out, meta = handoff.handoff_reason_then_local(
+        planner=cloud,
+        local_worker=worker,
+        task_prompt="Create statue",
+        output_kind="blueprint_json",
+    )
+    assert meta["target"] == "local_worker"
+    assert meta["plan_caveman"]["saved_pct"] >= 15.0, meta
+    assert "[0.0, 0.0, 0.25]" in seen_worker_msgs[0]
+    assert "never" in seen_worker_msgs[0]
+
+
 def main() -> int:
     tests = [
         test_local_worker_system_prompts_and_idempotent_guard,
@@ -217,6 +259,7 @@ def main() -> int:
         test_cloud_plan_to_local_worker_happy_path_and_fallback,
         test_external_neuralsplice_style_scorer_gate,
         test_providers_and_decide_integration_when_yaml_available,
+        test_caveman_compression_preserves_technical_tokens_and_cuts_plan_size,
     ]
     for fn in tests:
         fn()

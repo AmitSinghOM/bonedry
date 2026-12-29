@@ -1,16 +1,24 @@
 mod blueprint;
+mod caveman;
+mod codegraph;
 mod critic;
 mod geom;
 mod glb;
+mod imgmetrics;
 mod pbr;
 
 use crate::blueprint::{compact_schema_prompt, json_schema, Blueprint};
+use crate::caveman::{compress as caveman_compress, CavemanMode};
+use crate::codegraph::{build_index as build_codegraph, query_index as query_codegraph, render_agent_map};
 use crate::critic::critic_glb;
 use crate::geom::sculpt_blueprint;
 use crate::glb::{graft_glb, polish_glb, write_sculpted_glb};
+use crate::imgmetrics::{compare_foreground_png_files, compare_png_files};
 use crate::pbr::{bake_material, BakedPbr};
 use std::collections::HashMap;
 use std::env;
+use std::fs;
+use std::io::Read;
 use std::path::PathBuf;
 use std::process;
 
@@ -18,14 +26,17 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 fn print_help() {
     eprintln!(
-        "agentrig-kit {} — Procedural sculptor, PBR baker, UV/tangent grafter, and geometric critic\n\
+        "agentrig-kit {} — Rust sculptor, PBR baker, UV grafter, critic, CodeGraph, Caveman & PNG metrics\n\
          \n\
          USAGE:\n\
-           agentrig-kit sculpt --in <blueprint.yml|json> --out <mesh.glb> [--tex-size 512] [--json]\n\
-           agentrig-kit graft  --source <mesh.glb> --target <variant.glb> [--target <v2.glb>...] [--json]\n\
-          agentrig-kit polish --in <mesh.glb> --out <polished.glb> [--taubin-passes 3] [--sharpen 0.22] [--crease-deg 45] [--json]\n\
-           agentrig-kit critic --in <asset.glb> [--blueprint <bp.yml>] [--ground-z 0.0] [--json]\n\
-           agentrig-kit schema [--compact | --json-schema]\n\
+           agentrig-kit sculpt  --in <blueprint.yml|json> --out <mesh.glb> [--tex-size 512] [--json]\n\
+           agentrig-kit graft   --source <mesh.glb> --target <variant.glb> [--target <v2.glb>...] [--json]\n\
+           agentrig-kit polish  --in <mesh.glb> --out <polished.glb> [--taubin-passes 3] [--sharpen 0.22] [--crease-deg 45] [--json]\n\
+           agentrig-kit critic  --in <asset.glb> [--blueprint <bp.yml>] [--ground-z 0.0] [--json]\n\
+           agentrig-kit schema  [--compact | --json-schema]\n\
+           agentrig-kit graph   <index|query|stats> [flags]\n\
+           agentrig-kit caveman [--in <file> | --text <str>] [--out <file>] [--mode lite|full|ultra] [--json]\n\
+           agentrig-kit metrics --a <img_a.png> --b <img_b.png> [--pixel-tol 12.0] [--foreground] [--fg-size 128] [--json]\n\
            agentrig-kit --version | --help",
         VERSION
     );
@@ -316,6 +327,293 @@ fn cmd_polish(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+
+fn cmd_graph(args: &[String]) -> Result<(), String> {
+    let sub = args.first().map(|s| s.as_str()).unwrap_or("stats");
+    let rest = if args.is_empty() { &[][..] } else { &args[1..] };
+    let mut root = PathBuf::from(".");
+    let mut out_json: Option<PathBuf> = None;
+    let mut out_map: Option<PathBuf> = None;
+    let mut term: Option<String> = None;
+    let mut limit: usize = 20;
+    let mut as_json = false;
+
+    let mut i = 0;
+    while i < rest.len() {
+        match rest[i].as_str() {
+            "--root" | "-r" => {
+                i += 1;
+                root = PathBuf::from(rest.get(i).ok_or("--root requires a path")?);
+            }
+            "--out" | "-o" => {
+                i += 1;
+                out_json = Some(PathBuf::from(rest.get(i).ok_or("--out requires a path")?));
+            }
+            "--map" => {
+                i += 1;
+                out_map = Some(PathBuf::from(rest.get(i).ok_or("--map requires a path")?));
+            }
+            "--limit" => {
+                i += 1;
+                let s = rest.get(i).ok_or("--limit requires an integer")?;
+                limit = s.parse::<usize>().map_err(|_| format!("invalid --limit '{}'", s))?;
+            }
+            "--json" => as_json = true,
+            other if !other.starts_with('-') && term.is_none() => {
+                term = Some(other.to_string());
+            }
+            other => return Err(format!("unknown graph flag '{}'", other)),
+        }
+        i += 1;
+    }
+
+    let idx = build_codegraph(&root)?;
+    match sub {
+        "index" => {
+            let json_path = out_json.unwrap_or_else(|| root.join("docs").join("CODEGRAPH.json"));
+            let map_path = out_map.unwrap_or_else(|| root.join("docs").join("AGENT_MAP.md"));
+            if let Some(p) = json_path.parent() {
+                fs::create_dir_all(p).map_err(|e| format!("mkdir {}: {}", p.display(), e))?;
+            }
+            if let Some(p) = map_path.parent() {
+                fs::create_dir_all(p).map_err(|e| format!("mkdir {}: {}", p.display(), e))?;
+            }
+            let payload = serde_json::to_string_pretty(&idx).map_err(|e| e.to_string())?;
+            fs::write(&json_path, payload).map_err(|e| format!("write {}: {}", json_path.display(), e))?;
+            let md = render_agent_map(&idx);
+            fs::write(&map_path, md).map_err(|e| format!("write {}: {}", map_path.display(), e))?;
+            if as_json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "repo_files": idx.repo_files,
+                        "total_loc": idx.total_loc,
+                        "rust_loc": idx.rust_loc,
+                        "rust_loc_pct": idx.rust_loc_pct,
+                        "edges": idx.edges.len(),
+                        "codegraph_json": json_path.display().to_string(),
+                        "agent_map_md": map_path.display().to_string(),
+                    }))
+                    .map_err(|e| e.to_string())?
+                );
+            } else {
+                println!(
+                    "indexed {} files ({} LOC, Rust {:.1}%, {} edges) -> {}, {}",
+                    idx.repo_files,
+                    idx.total_loc,
+                    idx.rust_loc_pct,
+                    idx.edges.len(),
+                    json_path.display(),
+                    map_path.display()
+                );
+            }
+            Ok(())
+        }
+        "query" => {
+            let q = term.ok_or("graph query requires <symbol_or_path>")?;
+            let res = query_codegraph(&idx, &q, limit);
+            if as_json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&res).map_err(|e| e.to_string())?
+                );
+            } else {
+                println!("query '{}' -> {} match(es)", res.term, res.total_matches);
+                for m in &res.matches {
+                    let syms: Vec<String> = m
+                        .matched_symbols
+                        .iter()
+                        .map(|s| format!("{} {}@{}", s.kind, s.name, s.line))
+                        .collect();
+                    println!(
+                        "  {} ({}, {}L) [{}] in={} out={}",
+                        m.path,
+                        m.lang,
+                        m.loc,
+                        syms.join(", "),
+                        m.imported_by.len(),
+                        m.imports_resolved.len()
+                    );
+                }
+            }
+            Ok(())
+        }
+        "stats" => {
+            if as_json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "repo_files": idx.repo_files,
+                        "total_loc": idx.total_loc,
+                        "rust_loc": idx.rust_loc,
+                        "rust_loc_pct": idx.rust_loc_pct,
+                        "edges": idx.edges.len(),
+                        "languages": idx.languages,
+                    }))
+                    .map_err(|e| e.to_string())?
+                );
+            } else {
+                println!(
+                    "codegraph: {} files, {} LOC (Rust {:.1}%), {} edges",
+                    idx.repo_files, idx.total_loc, idx.rust_loc_pct, idx.edges.len()
+                );
+                for l in &idx.languages {
+                    println!("  {:<12} {:>4} files {:>7} LOC ({:>5.1}%)", l.lang, l.files, l.loc, l.pct);
+                }
+            }
+            Ok(())
+        }
+        other => Err(format!("unknown graph subcommand '{}' (expected index|query|stats)", other)),
+    }
+}
+
+fn cmd_caveman(args: &[String]) -> Result<(), String> {
+    let mut in_path: Option<PathBuf> = None;
+    let mut out_path: Option<PathBuf> = None;
+    let mut inline_text: Option<String> = None;
+    let mut mode = CavemanMode::Full;
+    let mut as_json = false;
+    let mut stats_only = false;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--in" | "-i" => {
+                i += 1;
+                in_path = Some(PathBuf::from(args.get(i).ok_or("--in requires a path")?));
+            }
+            "--out" | "-o" => {
+                i += 1;
+                out_path = Some(PathBuf::from(args.get(i).ok_or("--out requires a path")?));
+            }
+            "--text" | "-t" => {
+                i += 1;
+                inline_text = Some(args.get(i).ok_or("--text requires a string")?.clone());
+            }
+            "--mode" | "-m" => {
+                i += 1;
+                mode = CavemanMode::parse(args.get(i).ok_or("--mode requires lite|full|ultra")?)?;
+            }
+            "--stats" => stats_only = true,
+            "--json" => as_json = true,
+            other => return Err(format!("unknown caveman flag '{}'", other)),
+        }
+        i += 1;
+    }
+
+    let raw = if let Some(t) = inline_text {
+        t
+    } else if let Some(p) = in_path {
+        fs::read_to_string(&p).map_err(|e| format!("read {}: {}", p.display(), e))?
+    } else {
+        let mut buf = String::new();
+        std::io::stdin()
+            .read_to_string(&mut buf)
+            .map_err(|e| format!("read stdin: {}", e))?;
+        buf
+    };
+
+    let res = caveman_compress(&raw, mode);
+    if let Some(op) = &out_path {
+        if let Some(p) = op.parent() {
+            fs::create_dir_all(p).map_err(|e| format!("mkdir {}: {}", p.display(), e))?;
+        }
+        fs::write(op, &res.text).map_err(|e| format!("write {}: {}", op.display(), e))?;
+    }
+
+    if as_json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&res).map_err(|e| e.to_string())?
+        );
+    } else if stats_only {
+        println!(
+            "caveman[{}]: {} -> {} chars (~{} -> ~{} tok, saved {:.1}%)",
+            res.stats.mode,
+            res.stats.orig_chars,
+            res.stats.comp_chars,
+            res.stats.orig_est_tokens,
+            res.stats.comp_est_tokens,
+            res.stats.saved_pct
+        );
+    } else if out_path.is_none() {
+        print!("{}", res.text);
+    } else {
+        println!(
+            "caveman[{}]: {} -> {} chars ({:.1}% saved) -> {}",
+            res.stats.mode,
+            res.stats.orig_chars,
+            res.stats.comp_chars,
+            res.stats.saved_pct,
+            out_path.unwrap().display()
+        );
+    }
+    Ok(())
+}
+
+fn cmd_metrics(args: &[String]) -> Result<(), String> {
+    let mut path_a: Option<PathBuf> = None;
+    let mut path_b: Option<PathBuf> = None;
+    let mut pixel_tol: f64 = 12.0;
+    let mut foreground = false;
+    let mut fg_size: usize = 128;
+    let mut as_json = false;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--a" | "-a" => {
+                i += 1;
+                path_a = Some(PathBuf::from(args.get(i).ok_or("--a requires a PNG path")?));
+            }
+            "--b" | "-b" => {
+                i += 1;
+                path_b = Some(PathBuf::from(args.get(i).ok_or("--b requires a PNG path")?));
+            }
+            "--pixel-tol" => {
+                i += 1;
+                let s = args.get(i).ok_or("--pixel-tol requires a float")?;
+                pixel_tol = s.parse::<f64>().map_err(|_| format!("invalid --pixel-tol '{}'", s))?;
+            }
+            "--foreground" => foreground = true,
+            "--fg-size" => {
+                i += 1;
+                let s = args.get(i).ok_or("--fg-size requires an integer")?;
+                fg_size = s.parse::<usize>().map_err(|_| format!("invalid --fg-size '{}'", s))?.clamp(16, 512);
+            }
+            "--json" => as_json = true,
+            other => return Err(format!("unknown metrics flag '{}'", other)),
+        }
+        i += 1;
+    }
+
+    let pa = path_a.ok_or("metrics requires --a <img_a.png>")?;
+    let pb = path_b.ok_or("metrics requires --b <img_b.png>")?;
+
+    if foreground {
+        let fg = compare_foreground_png_files(&pa, &pb, fg_size)?;
+        if as_json {
+            println!("{}", serde_json::to_string_pretty(&fg).map_err(|e| e.to_string())?);
+        } else {
+            println!(
+                "fg_metrics: score={:.2}/100 ssim={:.4} iou={:.4} dE={:.2} aspect_match={:.3}",
+                fg.fg_similarity_score_0_100, fg.fg_ssim, fg.fg_silhouette_iou, fg.fg_delta_e, fg.aspect_match
+            );
+        }
+    } else {
+        let m = compare_png_files(&pa, &pb, pixel_tol)?;
+        if as_json {
+            println!("{}", serde_json::to_string_pretty(&m).map_err(|e| e.to_string())?);
+        } else {
+            println!(
+                "metrics: score={:.2}/100 ssim={:.4} psnr={:.2}dB dE={:.2} iou={:.4} diff={:.4}",
+                m.similarity_score_0_100, m.ssim, m.psnr_db, m.delta_e, m.silhouette_iou, m.diff_pixel_ratio
+            );
+        }
+    }
+    Ok(())
+}
+
 fn main() {
     let args: Vec<String> = env::args().collect();
     if args.len() < 2 {
@@ -328,6 +626,9 @@ fn main() {
         "polish" => cmd_polish(&args[2..]),
         "critic" => cmd_critic(&args[2..]),
         "schema" => cmd_schema(&args[2..]),
+        "graph" => cmd_graph(&args[2..]),
+        "caveman" => cmd_caveman(&args[2..]),
+        "metrics" => cmd_metrics(&args[2..]),
         "--version" | "-V" => {
             println!("agentrig-kit {}", VERSION);
             Ok(())
