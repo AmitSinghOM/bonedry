@@ -970,7 +970,23 @@ jobs:
             git commit -m "chore(skill): record failure lessons from stopped <50 asset generation [skip ci]"
             if [ "${base_branch}" = "main" ]; then
               bot_branch="bot/scaffold-lessons-${GITHUB_RUN_ID}"
-              git push origin "HEAD:refs/heads/${bot_branch}"
+              bot_sha="$(git rev-parse HEAD)"
+              pushed_ok=0
+              if git fetch --depth=2 origin main >/dev/null 2>&1 && git rev-parse --verify origin/main >/dev/null 2>&1; then
+                git worktree add -q --detach _bot_lessons_wt origin/main
+                (
+                  cd _bot_lessons_wt
+                  git -C .. diff --binary "${bot_sha}~1" "${bot_sha}" | git apply --index --3way 2>/dev/null ||                     git checkout "${bot_sha}" -- skills/state.yml docs/agentrig/SKILL.md .claude/skills/agentrig/SKILL.md || true
+                  git add -- skills/state.yml docs/agentrig/SKILL.md .claude/skills/agentrig/SKILL.md
+                  if ! git diff --cached --quiet; then
+                    git commit -q -m "chore(skill): record failure lessons from stopped <50 asset generation [skip ci]"
+                  fi
+                  git push origin "HEAD:refs/heads/${bot_branch}"
+                ) && pushed_ok=1 || echo "::warning::could not push ${bot_branch} (non-fatal)"
+                git worktree remove --force _bot_lessons_wt || true
+              else
+                git push origin "HEAD:refs/heads/${bot_branch}" && pushed_ok=1 || echo "::warning::could not push ${bot_branch} (non-fatal)"
+              fi
               pr_created=0
               if command -v gh >/dev/null 2>&1; then
                 if gh pr create --base main --head "${bot_branch}" \
@@ -984,7 +1000,7 @@ jobs:
                   -d "{\"title\":\"chore(skill): record failure lessons from run #${GITHUB_RUN_NUMBER}\",\"head\":\"${bot_branch}\",\"base\":\"main\",\"body\":\"Automated PR recording Stage-2/Stage-5 failure lessons.\"}" || true)
                 [ "${code}" = "201" ] && pr_created=1
               fi
-              if [ "${pr_created}" != "1" ]; then
+              if [ "${pushed_ok}" = "1" ] && [ "${pr_created}" != "1" ]; then
                 echo "::warning::PR creation not permitted for ${bot_branch}; deleting orphan bot branch"
                 git push origin --delete "${bot_branch}" || true
               fi
@@ -1636,7 +1652,22 @@ jobs:
             git commit -m "chore(recipes,skill): promote winner and evolve cross-asset SKILL.md [skip ci]"
             if [ "${base_branch}" = "main" ]; then
               bot_branch="bot/promote-${GITHUB_RUN_ID}"
-              git push origin "HEAD:refs/heads/${bot_branch}"
+              bot_sha="$(git rev-parse HEAD)"
+              if git fetch --depth=2 origin main >/dev/null 2>&1 && git rev-parse --verify origin/main >/dev/null 2>&1; then
+                git worktree add -q --detach _bot_promote_wt origin/main
+                (
+                  cd _bot_promote_wt
+                  git -C .. diff --binary "${bot_sha}~1" "${bot_sha}" | git apply --index --3way 2>/dev/null ||                     git checkout "${bot_sha}" -- recipes/ docs/assets/ docs/agentrig/SKILL.md .claude/skills/agentrig/SKILL.md skills/ README.md
+                  git add -A -- recipes/ docs/assets/ docs/agentrig/SKILL.md .claude/skills/agentrig/SKILL.md skills/ README.md
+                  if ! git diff --cached --quiet; then
+                    git commit -q -m "chore(recipes,skill): promote winner and evolve cross-asset SKILL.md [skip ci]"
+                  fi
+                  git push origin "HEAD:refs/heads/${bot_branch}"
+                )
+                git worktree remove --force _bot_promote_wt || true
+              else
+                git push origin "HEAD:refs/heads/${bot_branch}"
+              fi
               if ! gh pr create --base main --head "${bot_branch}" \
                 --title "chore(recipes,skill): promote verified winner (run #${GITHUB_RUN_NUMBER})" \
                 --body "Automated promotion PR from run #${GITHUB_RUN_NUMBER}. Promoted versions passed the >=50 quality gate and structural re-gate. Review and merge into \`main\`."; then
