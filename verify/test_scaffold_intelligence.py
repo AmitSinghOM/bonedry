@@ -3628,6 +3628,7 @@ def test_reference_image_strict_scope_no_hardcoding() -> None:
     """Verify ANY reference-image asset builds/judges strictly what is in the image without extra body/limb assumptions or wasted Stage-1 skeleton LLM calls."""
     import yaml
     import judge_vision as jv
+    import providers as prov
 
     # 1. Arbitrary subject name (no hardcoded head/bust keyword) with reference_image_file avoids body/limb/tail/wing questions
     noisy_custom = [
@@ -3695,6 +3696,7 @@ def test_reference_image_strict_scope_no_hardcoding() -> None:
                 repo_root=ROOT,
                 verify_gate=False,
                 min_overall_score=50.0,
+                max_repairs=1,
                 judge_provider=dummy_p,
                 reference_image=ref_img,
                 explicit_reference=True,
