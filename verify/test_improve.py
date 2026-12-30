@@ -2530,7 +2530,8 @@ def test_local_vlm_kv_cache_fast_abort_and_clean_cancel(tmp: Path):
             imgs, "local", model="qwen3-vl",
             endpoint="http://127.0.0.1:8080/v1/chat/completions", extra_body={}, timeout=30,
         )
-        assert rep["status"] == "FAIL"
+        # A judge that timed out gave no answer: that is INCONCLUSIVE, never a failed check.
+        assert rep["status"] == "INCONCLUSIVE" and "unreachable" in rep["reason"], rep
         assert attempts["n"] == 1, f"should abort after 1 timeout, tried {attempts['n']} images"
     finally:
         jv._curl_json = orig_curl
@@ -4413,7 +4414,7 @@ def test_global_stream_timeout_partial_bytes_rescue_all_workflows() -> None:
 
     class _FakeProc:
         returncode = 28
-        def communicate(self):
+        def communicate(self, input=None, timeout=None):  # the bearer token arrives on stdin
             return sse_blob, "curl: (28) Operation timed out after 300001 milliseconds with 1113445 bytes received"
         def poll(self):
             return 28
