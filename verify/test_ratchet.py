@@ -374,6 +374,116 @@ def test_confirm_gain_statistics() -> None:
     check(f"a real 3-sd gain is still confirmed most of the time ({real / trials:.3f})", real / trials >= 0.85)
 
 
+
+
+def test_improve_compares_against_reference_image() -> None:
+    """Verify improve_recipe compares base and candidates against manifest['reference_image'] and guards regressions."""
+    import shutil
+    import yaml
+    from sweep import Variant
+
+    verdict = {"status": "PASS", "glb": {"meshes": 12, "anim_channel_count": 10, "prim_vertex_counts": [2000]}}
+    q_high = ri.quality_score(verdict, 5, 6, craftsmanship_score=80.0, reference_match=88.0, same_subject_and_style=True)
+    q_low = ri.quality_score(verdict, 5, 6, craftsmanship_score=80.0, reference_match=30.0, same_subject_and_style=False)
+    check("quality_score rewards reference match and penalizes subject drift", q_high > q_low + 10.0)
+
+    tmp = Path(tempfile.mkdtemp())
+    recipes = tmp / "recipes"
+    rdir = recipes / "medussa_head" / "v1"
+    rdir.mkdir(parents=True)
+    (rdir / "ref_front.png").write_bytes(b"png")
+    (rdir / "manifest.yml").write_text(yaml.safe_dump({
+        "id": "medussa_head/v1",
+        "pipeline_mode": "direct_mesh",
+        "mesh_blueprint": "blueprint.yml",
+        "reference_image": "ref_front.png",
+        "judge_questions": [{"id": f"q{i}", "question": f"question {i}"} for i in range(6)],
+    }), encoding="utf-8")
+    (rdir / "blueprint.yml").write_text("version: 1\nasset: {name: medussa_head}\nparts: []\n")
+    workdir = tmp / "work"
+
+    class P:
+        id, model, endpoint = "fake", "fake-model", "fake://judge"
+        base_url = "http://127.0.0.1:1/v1"
+
+    def name_of(imgs):
+        for p in Path(imgs[0]).parents:
+            if p.parent.name == "variants":
+                return p.name
+        return "base"
+
+    ref_seen = []
+    notes_seen = []
+
+    def fake_cmp(provider, ref_img, imgs, subj, brief="", out_sheet=None, timeout=60):
+        nm = name_of(imgs)
+        ref_seen.append(nm)
+        if nm == "g_drift":
+            return {"reference_match_score": 35, "silhouette_match": 40, "color_match": 40,
+                    "same_subject_and_style": False, "mismatches": ["added unwanted torso"], "summary": "drifted"}
+        return {"reference_match_score": 65, "silhouette_match": 65, "color_match": 60,
+                "same_subject_and_style": True, "mismatches": ["proportions diverge slightly"], "summary": "ok"}
+
+    def _fake_grid(rd, wd, cap, tried, grid=False, base_text_override=None, mesh_text_override=None):
+        if "g_drift" in tried:
+            return []
+        vd = Path(wd) / "variants" / "g_drift"
+        shutil.copytree(rd, vd, dirs_exist_ok=True)
+        (vd / "blueprint.yml").write_text("# drift\nversion: 1\nasset: {name: medussa_head}\nparts: []\n")
+        return [Variant("g_drift", vd, "grid", ["drift=1"])]
+
+    def _fake_llm(*args, **kwargs):
+        notes_seen.extend(list(kwargs.get("notes") or []))
+        return []
+
+    patches = {
+        "RECIPES": recipes,
+        "CONFIRM_RUNS": 2,
+        "run_gate": lambda _rd, od, _rep: (Path(od).mkdir(parents=True, exist_ok=True), (0, dict(verdict), 0.1))[1],
+        "renders_of": lambda od: [Path(od) / "r.png"],
+        "score_variant": lambda rep: (rep["_p"], 6, []),
+        "_grid_round": _fake_grid,
+        "_llm_variants": _fake_llm,
+        "_blueprint_audit_defects": lambda *a, **k: [],
+        "_score_suggestions": lambda *a, **k: [],
+        "_compare_candidate_visual_diff": lambda *a, **k: None,
+        "_local_reward_eval": lambda *a, **k: (None, {}, None),
+    }
+    prov_patches = {
+        "choose_judge": lambda *a, **k: (P(), []),
+        "choose_secondary_judge": lambda *a, **k: (None, []),
+        "judge_with": lambda p, m, imgs, timeout=0: {"status": "PASS", "checks": [{"id": "q"}], "_p": 5},
+        "critique_with": lambda p, m, imgs, timeout=0, part_names=None: {
+            "craftsmanship_score": 82.0, "defects": [], "image": True,
+            "aesthetic_score": 8, "guidance": [], "part_scores": {}, "silhouette_match": 80.0,
+        },
+        "compare_reference_with": fake_cmp,
+        "text_models": lambda *a, **k: [],
+    }
+    saved = {k: getattr(ri, k) for k in patches}
+    saved_p = {k: getattr(ri.prov, k) for k in prov_patches}
+    try:
+        for k, v in patches.items():
+            setattr(ri, k, v)
+        for k, v in prov_patches.items():
+            setattr(ri.prov, k, v)
+        report = ri.improve_recipe("medussa_head/v1", workdir, rounds=1, max_variants=1, verbose=False)
+    finally:
+        for k, v in saved.items():
+            setattr(ri, k, v)
+        for k, v in saved_p.items():
+            setattr(ri.prov, k, v)
+
+    base_v = next(v for v in report["variants"] if v["name"] == "base")
+    drift_v = next(v for v in report["variants"] if v["name"] == "g_drift")
+    check("compare_reference_with called for base and candidate", "base" in ref_seen and "g_drift" in ref_seen)
+    check("base records reference_match_score=65", base_v.get("reference_match_score") == 65)
+    check("reference mismatches feed into round_notes",
+          any("Reference Comparison mismatch" in n and "proportions diverge slightly" in n for n in notes_seen))
+    check("drifted variant scores lower quality than base and does not win",
+          drift_v["quality_score"] < base_v["quality_score"] and report["winner"] == "base")
+
+
 # --------------------------------------------------------------------------- workflow wiring
 def test_workflow_wiring() -> None:
     import yaml
@@ -406,6 +516,7 @@ def main() -> int:
     test_loop_does_not_confirm_without_a_result()
     test_lock_is_released_by_a_later_low_score()
     test_confirm_gain_statistics()
+    test_improve_compares_against_reference_image()
     test_workflow_wiring()
     if FAILS:
         print(f"\nFAILURE: {len(FAILS)} failing check(s): {FAILS}")

@@ -110,18 +110,79 @@ def _t05(df: int) -> float:
     return best
 
 
-def _judged_points(pass_frac: float, craft: float | None, craft_weight: float) -> float:
+def _resolve_reference_image(manifest: dict, rdir_hint: Path | None = None) -> Path | None:
+    rel = str((manifest or {}).get("reference_image") or "").strip()
+    if not rel:
+        return None
+    candidates: list[Path] = []
+    if rdir_hint is not None:
+        candidates.append(Path(rdir_hint) / rel)
+    rp = Path(rel)
+    candidates.append(rp if rp.is_absolute() else (ROOT / rel))
+    for c in candidates:
+        if c.is_file():
+            return c
+    return None
+
+
+def _ref_quality_adjustment(
+    reference_match: float | None,
+    same_subject_and_style: bool | None = None,
+) -> float:
+    if reference_match is None or isinstance(reference_match, bool):
+        return 0.0
+    ref_frac = max(0.0, min(1.0, float(reference_match) / 100.0))
+    adj = (ref_frac - 0.65) * 14.0
+    if same_subject_and_style is False:
+        adj -= 6.0
+    return adj
+
+
+def _compare_ref_metrics(
+    provider,
+    manifest: dict,
+    imgs: list[Path],
+    ref_img: Path,
+    *,
+    out_sheet: Path | None = None,
+    timeout: int = 60,
+) -> dict:
+    subj = str(manifest.get("kind") or manifest.get("id") or "asset").split("/")[0].replace("_", " ").strip() or "asset"
+    return prov.compare_reference_with(
+        provider,
+        ref_img,
+        imgs,
+        subj,
+        brief=str(manifest.get("brief") or ""),
+        out_sheet=out_sheet,
+        timeout=timeout,
+    )
+
+
+def _judged_points(
+    pass_frac: float,
+    craft: float | None,
+    craft_weight: float,
+    *,
+    ref_match: float | None = None,
+    same_subject: bool | None = None,
+) -> float:
     """The judge-dependent part of quality_score(): the terms that change between repeats."""
-    if craft is None:
-        return 60.0 * pass_frac
-    return 45.0 * pass_frac + craft_weight * max(0.0, min(1.0, float(craft) / 100.0))
+    pts = (
+        60.0 * pass_frac
+        if craft is None
+        else 45.0 * pass_frac + craft_weight * max(0.0, min(1.0, float(craft) / 100.0))
+    )
+    return pts + _ref_quality_adjustment(ref_match, same_subject)
 
 
 def _rejudge_points(provider, manifest: dict, imgs: list, timeout: int, *,
                     with_craft: bool, craft_weight: float,
-                    part_names: list[str] | None = None) -> float | None:
-    """One fresh judge pass (and critique, when the base was critiqued) -> judged points.
-    None when either call gave no usable result; the caller treats that as NOT confirmed."""
+                    part_names: list[str] | None = None,
+                    with_ref: bool = False, ref_img: Path | None = None,
+                    out_sheet: Path | None = None) -> float | None:
+    """One fresh judge pass (and critique/reference check, when base had them) -> judged points.
+    None when a required call gave no usable result; the caller treats that as NOT confirmed."""
     ratio = _rejudge_ratio(provider, manifest, imgs, timeout)
     if ratio is None:
         return None
@@ -134,7 +195,19 @@ def _rejudge_points(provider, manifest: dict, imgs: list, timeout: int, *,
         craft = (crit or {}).get("craftsmanship_score")
         if isinstance(craft, bool) or not isinstance(craft, (int, float)) or craft != craft:
             return None
-    return _judged_points(ratio, craft, craft_weight)
+    ref_match = None
+    same_subj = None
+    if with_ref and ref_img is not None and ref_img.is_file():
+        try:
+            rc = _compare_ref_metrics(provider, manifest, imgs, ref_img, out_sheet=out_sheet, timeout=timeout)
+        except Exception:  # noqa: BLE001
+            return None
+        rm = (rc or {}).get("reference_match_score")
+        if isinstance(rm, bool) or not isinstance(rm, (int, float)) or rm != rm:
+            return None
+        ref_match = float(rm)
+        same_subj = (rc or {}).get("same_subject_and_style")
+    return _judged_points(ratio, craft, craft_weight, ref_match=ref_match, same_subject=same_subj)
 
 
 def confirm_gain(top_fresh: list[float], base_draws: list[float], fixed_delta: float,
@@ -573,7 +646,9 @@ def quality_score(verdict: dict, passed: int | None, total: int | None,
                   defects: list[dict] | None = None,
                   silhouette_match: float | None = None,
                   reward_score: float | None = None,
-                  tri_budget: int | None = None) -> float:
+                  tri_budget: int | None = None,
+                  reference_match: float | None = None,
+                  same_subject_and_style: bool | None = None) -> float:
     """Continuous 0..100 score supporting incremental hill-climbing up to 99-100."""
     j_frac = (passed / total) if (passed is not None and total) else 0.0
     gate_ok = verdict.get("status") == "PASS"
@@ -626,12 +701,14 @@ def quality_score(verdict: dict, passed: int | None, total: int | None,
         major_defects = sum(1 for d in vis_defects if d.get("severity") == "major")
         minor_defects = sum(1 for d in vis_defects if d.get("severity") == "minor")
         defect_penalty = min(10.0, 2.5 * major_defects + 0.5 * minor_defects)
+        ref_adj = _ref_quality_adjustment(reference_match, same_subject_and_style)
         raw = (
             45.0 * j_frac
             + (10.0 if gate_ok else 0.0)
             + 10.0 * (0.85 * critic_frac + 0.15 * rich_frac)
             + 30.0 * craft_frac
             + ab_pts
+            + ref_adj
             - defect_penalty
             - total_penalty
         )
@@ -641,7 +718,8 @@ def quality_score(verdict: dict, passed: int | None, total: int | None,
     gate_pts = 20.0 if gate_ok else 0.0
     rich_pts = 15.0 * (0.5 * critic_frac + 0.5 * rich_frac if kit_critic else rich_frac)
     rew_adj = ((float(reward_score) - 50.0) * 0.10) if reward_score is not None else 0.0
-    return round(max(0.0, min(100.0, j_pts + gate_pts + rich_pts + ab_pts + rew_adj - total_penalty)), 2)
+    ref_adj = _ref_quality_adjustment(reference_match, same_subject_and_style)
+    return round(max(0.0, min(100.0, j_pts + gate_pts + rich_pts + ab_pts + rew_adj + ref_adj - total_penalty)), 2)
 
 
 def _read_png_rgb(path: Path) -> np.ndarray | None:
@@ -959,6 +1037,31 @@ def improve_recipe(recipe_id: str, workdir: Path, *, rounds: int, max_variants: 
         _blueprint_audit_defects(rdir, manifest),
     )
     base_defects = _merge_defects(base_suggestions, list(base_critique.get("defects") or []))
+    ref_img = _resolve_reference_image(manifest, rdir)
+    base_ref_cmp: dict[str, Any] = {}
+    if provider is not None and imgs and ref_img is not None:
+        ref_to = (
+            max(judge_timeout, 300)
+            if not judge_vision.is_remote_endpoint(provider.base_url)
+            else min(judge_timeout, 60)
+        )
+        base_ref_cmp = _compare_ref_metrics(
+            provider, manifest, imgs, ref_img,
+            out_sheet=base_out / "ref_vs_render.png",
+            timeout=ref_to,
+        )
+        if base_ref_cmp.get("reference_match_score") is None and secondary_provider is not None:
+            alt_rc = _compare_ref_metrics(
+                secondary_provider, manifest, imgs, ref_img,
+                out_sheet=base_out / "ref_vs_render.png",
+                timeout=min(judge_timeout, 60),
+            )
+            if alt_rc.get("reference_match_score") is not None:
+                base_ref_cmp = alt_rc
+        if base_ref_cmp.get("reference_match_score") is not None:
+            result["judge"]["spend"] += 1
+    base_ref_match = base_ref_cmp.get("reference_match_score") if isinstance(base_ref_cmp, dict) else None
+    base_ref_same = base_ref_cmp.get("same_subject_and_style") if isinstance(base_ref_cmp, dict) else None
     base_craft = base_critique.get("craftsmanship_score")
     base_sil = base_critique.get("silhouette_match")
     base_ledger = part_climb.update_ledger(
@@ -977,6 +1080,11 @@ def improve_recipe(recipe_id: str, workdir: Path, *, rounds: int, max_variants: 
             "aesthetic_score": base_critique.get("aesthetic_score"),
             "craftsmanship_score": base_craft,
             "silhouette_match": base_sil,
+            "reference_match_score": base_ref_match,
+            "ref_silhouette_match": base_ref_cmp.get("silhouette_match"),
+            "ref_color_match": base_ref_cmp.get("color_match"),
+            "same_subject_and_style": base_ref_same,
+            "reference_comparison": base_ref_cmp or None,
             "perceived_subject": base_critique.get("perceived_subject") or "",
             "vision_guidance": list(base_critique.get("guidance") or []),
             "part_scores": base_critique.get("part_scores") or {},
@@ -992,6 +1100,8 @@ def improve_recipe(recipe_id: str, workdir: Path, *, rounds: int, max_variants: 
                 silhouette_match=base_sil,
                 reward_score=base_reward_score,
                 tri_budget=manifest.get("tri_budget"),
+                reference_match=base_ref_match,
+                same_subject_and_style=base_ref_same,
             ),
             "judge_status": base_judge.get("status"), "exports": [p.name for p in variant_exports(base_out)],
             "structural": _structural(verdict)}
@@ -1008,6 +1118,13 @@ def improve_recipe(recipe_id: str, workdir: Path, *, rounds: int, max_variants: 
             aes = base_critique.get("aesthetic_score")
             dtxt = "; ".join(f"{d['part']}: {d['issue']}" for d in base_defects[:3]) or base_critique.get("summary", "clean")
             print(f"[{recipe_id}] visual scan (aesthetic={aes}/10): {dtxt[:160]}", flush=True)
+        if base_ref_match is not None:
+            print(
+                f"[{recipe_id}] reference comparison vs {ref_img.name}: "
+                f"match={base_ref_match}/100 sil={base_ref_cmp.get('silhouette_match')} "
+                f"col={base_ref_cmp.get('color_match')} same_subject={base_ref_same}",
+                flush=True,
+            )
         if base_ledger:
             l_names = part_climb.locked_part_names(base_ledger)
             f_parts = part_climb.select_focus_parts(base_ledger, lock_threshold=part_lock_threshold)
@@ -1033,6 +1150,11 @@ def improve_recipe(recipe_id: str, workdir: Path, *, rounds: int, max_variants: 
     best_name = "base"
     active_ledger = base_ledger
     round_notes: list[str] = list(base.get("vision_guidance") or [])
+    if isinstance(base_ref_cmp, dict) and base_ref_cmp.get("mismatches") and (base_ref_match is None or float(base_ref_match) < 85.0):
+        for _rm in list(base_ref_cmp.get("mismatches") or [])[:4]:
+            _rms = str(_rm).strip()
+            if _rms:
+                round_notes.append(f"[Reference Comparison mismatch] {_rms[:200]}")
     # Inject Stage-1 design spec & Stage-5 unresolved saved-point gaps so Round 1+ closes every missed checkpoint
     for _g in (manifest.get("stage5_gaps") or []):
         _gs = str(_g).strip()
@@ -1136,7 +1258,7 @@ def improve_recipe(recipe_id: str, workdir: Path, *, rounds: int, max_variants: 
                 v, manifest, provider, workdir, result, verbose, judge_timeout,
                 lock=state_lock, part_names=discovered_parts,
                 base_ledger=round_ledger_snap, focus_parts=focus_names,
-                lock_threshold=part_lock_threshold,
+                lock_threshold=part_lock_threshold, ref_img=ref_img,
             )
             # One repair retry: feed the engine's own error back to the model that
             # wrote the rejected variant. The judge is never involved.
@@ -1163,7 +1285,7 @@ def improve_recipe(recipe_id: str, workdir: Path, *, rounds: int, max_variants: 
                     fixed, manifest, provider, workdir, result, verbose, judge_timeout,
                     lock=state_lock, part_names=discovered_parts,
                     base_ledger=round_ledger_snap, focus_parts=focus_names,
-                    lock_threshold=part_lock_threshold,
+                    lock_threshold=part_lock_threshold, ref_img=ref_img,
                 )
             with state_lock:
                 for cand in (v, fixed):
@@ -1451,6 +1573,11 @@ def improve_recipe(recipe_id: str, workdir: Path, *, rounds: int, max_variants: 
         confirm_ok = False
         with_craft = isinstance(base_craft_v, (int, float))
         top_first_craft = top_craft_v if isinstance(top_craft_v, (int, float)) else base_craft_v
+        with_ref = isinstance(base_ref_match, (int, float)) and ref_img is not None
+        top_ref_v = top.get("reference_match_score")
+        top_same_v = top.get("same_subject_and_style")
+        top_first_ref = float(top_ref_v) if isinstance(top_ref_v, (int, float)) else base_ref_match
+        top_first_same = top_same_v if isinstance(top_ref_v, (int, float)) else base_ref_same
 
         def _cw(rec: dict) -> float:
             return 24.0 if rec.get("reward_score") is not None else 30.0
@@ -1458,15 +1585,30 @@ def improve_recipe(recipe_id: str, workdir: Path, *, rounds: int, max_variants: 
         top_imgs = renders_of(workdir / "variants" / str(top["name"]) / "out")
         base_imgs = renders_of(base_out)
         top_fresh: list[float] = []
-        base_draws: list[float] = [_judged_points(float(passed) / float(total),
-                                                  base_craft_v if with_craft else None, _cw(base))]
+        base_draws: list[float] = [_judged_points(
+            float(passed) / float(total),
+            base_craft_v if with_craft else None,
+            _cw(base),
+            ref_match=(base_ref_match if with_ref else None),
+            same_subject=(base_ref_same if with_ref else None),
+        )]
         failed_rescore = False
         for _ in range(CONFIRM_RUNS):
-            pt = _rejudge_points(provider, manifest, top_imgs, judge_timeout, with_craft=with_craft,
-                                 craft_weight=_cw(top), part_names=discovered_parts)
-            pb = _rejudge_points(provider, manifest, base_imgs, judge_timeout, with_craft=with_craft,
-                                 craft_weight=_cw(base), part_names=discovered_parts)
-            result["judge"]["spend"] += 2 * (len(manifest.get("judge_questions") or []) + (1 if with_craft else 0))
+            pt = _rejudge_points(
+                provider, manifest, top_imgs, judge_timeout, with_craft=with_craft,
+                craft_weight=_cw(top), part_names=discovered_parts,
+                with_ref=with_ref, ref_img=ref_img,
+                out_sheet=workdir / "variants" / str(top["name"]) / "out" / "ref_vs_render.png",
+            )
+            pb = _rejudge_points(
+                provider, manifest, base_imgs, judge_timeout, with_craft=with_craft,
+                craft_weight=_cw(base), part_names=discovered_parts,
+                with_ref=with_ref, ref_img=ref_img,
+                out_sheet=base_out / "ref_vs_render.png",
+            )
+            result["judge"]["spend"] += 2 * (
+                len(manifest.get("judge_questions") or []) + (1 if with_craft else 0) + (1 if with_ref else 0)
+            )
             if pt is None or pb is None:
                 failed_rescore = True
                 break
@@ -1475,8 +1617,13 @@ def improve_recipe(recipe_id: str, workdir: Path, *, rounds: int, max_variants: 
         if failed_rescore or not top.get("total"):
             top["confirm"] = {"ok": False, "reason": "a confirmation re-score returned no result"}
         else:
-            top_first = _judged_points(float(top["score"]) / float(top["total"]),
-                                       top_first_craft if with_craft else None, _cw(top))
+            top_first = _judged_points(
+                float(top["score"]) / float(top["total"]),
+                top_first_craft if with_craft else None,
+                _cw(top),
+                ref_match=(top_first_ref if with_ref else None),
+                same_subject=(top_first_same if with_ref else None),
+            )
             fixed_delta = (top_q - top_first) - (base_q - base_draws[0])
             top["confirm"] = confirm_gain(top_fresh, base_draws, fixed_delta)
             confirm_ok = bool(top["confirm"]["ok"])
@@ -1488,6 +1635,15 @@ def improve_recipe(recipe_id: str, workdir: Path, *, rounds: int, max_variants: 
             f"candidate {top['name']} not confirmed on re-score "
             + (f"({c['reason']})" if c.get("reason")
                else f"(gain {c.get('gain')} < margin {c.get('margin')}, judge noise sd {c.get('noise_sd')})"))
+    if not promo_blocked_reason and top is not None and top["name"] != "base" and isinstance(base_ref_match, (int, float)):
+        cand_rm = top.get("reference_match_score")
+        if base_ref_same is True and top.get("same_subject_and_style") is False:
+            promo_blocked_reason = f"candidate {top['name']} drifted off reference subject/style"
+        elif isinstance(cand_rm, (int, float)) and float(cand_rm) < float(base_ref_match) - 10.0:
+            promo_blocked_reason = (
+                f"candidate {top['name']} regressed reference match "
+                f"({cand_rm:.0f} < base {float(base_ref_match):.0f} - 10)"
+            )
     if top is not None and top["name"] != "base":
         top_dir = workdir / "variants" / str(top["name"])
         if top_dir.is_dir():
@@ -1718,7 +1874,8 @@ def _run_one(variant: sweep.Variant, manifest: dict, provider, workdir: Path,
              part_names: list[str] | None = None,
              base_ledger: dict | None = None,
              focus_parts: list[str] | None = None,
-             lock_threshold: float = part_climb.DEFAULT_LOCK_THRESHOLD) -> None:
+             lock_threshold: float = part_climb.DEFAULT_LOCK_THRESHOLD,
+             ref_img: Path | None = None) -> None:
     out = variant.recipe_dir / "out"
     rc, verdict, secs = run_gate(variant.recipe_dir, out, out / "verdict.json")
     if rc != 0:
@@ -1811,6 +1968,44 @@ def _run_one(variant: sweep.Variant, manifest: dict, provider, workdir: Path,
                 q_defects = _merge_defects(cand_suggestions, list((base_rec or {}).get("visual_defects") or []))
                 q_sil = (base_rec or {}).get("silhouette_match")
                 rec["craft_imputed"] = True
+        base_has_ref = (base_rec or {}).get("reference_match_score") is not None
+        cand_ref_img = _resolve_reference_image(manifest, variant.recipe_dir) or ref_img
+        cand_ref_cmp: dict[str, Any] = {}
+        cand_ref_match = None
+        cand_ref_same = None
+        if (base_has_ref or cand_ref_img is not None) and cand_ref_img is not None and imgs and (
+            base_has_ref or variant.origin == "llm" or (passed is not None and passed >= base_sc)
+        ):
+            ref_to = (
+                max(judge_timeout, 300)
+                if not judge_vision.is_remote_endpoint(provider.base_url)
+                else min(judge_timeout, 60)
+            )
+            cand_ref_cmp = _compare_ref_metrics(
+                provider, manifest, imgs, cand_ref_img,
+                out_sheet=out / "ref_vs_render.png",
+                timeout=ref_to,
+            )
+            cand_ref_match = cand_ref_cmp.get("reference_match_score") if isinstance(cand_ref_cmp, dict) else None
+            cand_ref_same = cand_ref_cmp.get("same_subject_and_style") if isinstance(cand_ref_cmp, dict) else None
+            if cand_ref_match is not None:
+                spend_delta += 1
+        rec["reference_match_score"] = cand_ref_match
+        rec["ref_silhouette_match"] = cand_ref_cmp.get("silhouette_match") if isinstance(cand_ref_cmp, dict) else None
+        rec["ref_color_match"] = cand_ref_cmp.get("color_match") if isinstance(cand_ref_cmp, dict) else None
+        rec["same_subject_and_style"] = cand_ref_same
+        rec["reference_comparison"] = cand_ref_cmp or None
+        q_ref = None
+        q_ref_same = None
+        if base_has_ref:
+            if isinstance(cand_ref_match, (int, float)):
+                q_ref = float(cand_ref_match)
+                q_ref_same = cand_ref_same
+            else:
+                q_ref = float((base_rec or {}).get("reference_match_score"))
+                q_ref_same = (base_rec or {}).get("same_subject_and_style")
+                rec["ref_imputed"] = True
+
         cand_reward_score, cand_reward_signals, cand_siglip2 = _local_reward_eval(imgs, manifest)
         rec["reward_score"] = cand_reward_score
         rec["reward_signals"] = cand_reward_signals
@@ -1824,6 +2019,8 @@ def _run_one(variant: sweep.Variant, manifest: dict, provider, workdir: Path,
             silhouette_match=q_sil,
             reward_score=cand_reward_score,
             tri_budget=manifest.get("tri_budget"),
+            reference_match=q_ref,
+            same_subject_and_style=q_ref_same,
         )
         rec["judge_id"] = getattr(provider, "id", None)
         rec["judge_model"] = getattr(provider, "model", None) or "auto"
