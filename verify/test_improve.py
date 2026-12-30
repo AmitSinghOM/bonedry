@@ -3672,7 +3672,7 @@ def test_five_stage_asset_creation_and_skill_learning(tmp: Path) -> None:
         "anti_patterns": ["Do not collapse legs into torso", "Do not render smooth pale human skin"],
         "saved_points": [
             {"id": "orc_sil", "category": "silhouette", "view": "three_quarter", "q": "Does the 3D silhouette unmistakably read as a muscular Orc warrior?", "want": "yes"},
-            {"id": "orc_skel", "category": "skeleton", "view": "side_profile", "q": "Are upright legs, pelvis, torso, arms, and head proportioned and grounded at Z=0?", "want": "yes"},
+            {"id": "orc_skel", "category": "skeleton", "view": "side_profile", "q": "Are upright legs, pelvis, torso, arms, and head proportioned and grounded cleanly on the floor?", "want": "yes"},
             {"id": "orc_mesh", "category": "mesh", "view": "front", "q": "Does the covered mesh show sculpted armor pauldrons and head jaw structure?", "want": "yes"},
             {"id": "orc_skin", "category": "skin_tone", "view": "three_quarter", "q": "Does the Orc show olive-green skin contrasted with dark iron armor and ivory tusks?", "want": "yes"},
         ],

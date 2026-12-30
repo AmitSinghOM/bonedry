@@ -6644,12 +6644,12 @@ def build_design_spec(
     )
     raw_saved_points = [dict(sp) for sp in (plan.get("saved_points") or plan.get("judge_questions") or []) if isinstance(sp, dict)]
     saved_points = _sanitize_saved_points(raw_saved_points, name=name, archetype=archetype, brief=brief) if raw_saved_points else []
-    if _ref_active and saved_points:
+    if _ref_active and saved_points and reference_visual_reading.strip():
         _body_parts_scope_re = re.compile(
             r"\b(?:torso|pelvis|waist|hips?|thighs?|shins?|legs?|arms?|hands?|feet|paws?|hooves|tail|wings?|belly|turrets?)\b",
             re.I,
         )
-        _scope_src = f"{name} {_strip_injected_brief_annotations(brief)} {reference_visual_reading}".lower()
+        _scope_src = f"{name} {_strip_injected_brief_annotations(brief)} {reference_visual_reading} {str((plan.get("visual_understanding") or {}).get("reference_visual_reading") or "")}".lower()
         saved_points = [
             sp for sp in saved_points
             if not any(tok not in _scope_src for tok in _body_parts_scope_re.findall(str(sp.get("q") or "").lower()))
