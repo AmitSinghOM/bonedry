@@ -15,8 +15,8 @@ Status: **steps 1 and 2 built, not yet run on CI; the rest is a proposal.** 2026
 9. **Benefit, learning:** a lesson is kept only if it proves useful, so bad notes do not spread.
 10. **Benefit, scale:** free GitHub runners can test variants in parallel. This saves waiting, not CPU work.
 11. **Disk:** 200-400 GB is far more than needed. It adds room, not speed, because the CPU is the limit.
-12. **Expected gain, built now:** about 1.3x on the measured run, with the same result (estimate).
-13. **With one round instead of two:** about 1.8x, but it can miss a better variant (estimate).
+12. **Expected gain, built now:** 1.1x to 1.3x on the measured run, with the same result (estimate).
+13. **With one round instead of two:** 1.4x to 1.8x, but it can miss a better variant (estimate).
 14. **Long-term goal:** 4x more correct assets per CPU-hour. Nothing measured so far supports it.
 15. **Decision:** make the small changes first. Build the router only if it removes 30% more model calls.
 
@@ -124,13 +124,15 @@ number of trials. Differences from one reference photo stay with that recipe.
 
 | Rule | Stop when | Effect on run #400 |
 |---|---|---|
-| Free checks first (**built**) | A check that needs no model already rejects the winner | Skips all re-scoring: 8.7 min |
-| Hopeless confirmation (**built**) | With 3 pairs planned, the gain after 2 is zero or negative | Nothing more here; about 2.9 min in a run that does re-score without a gain |
+| Free checks first (**built**) | A check that needs no model already rejects the winner | Skips all re-scoring (8.7 min) if the rule still applies; see below |
+| Hopeless confirmation (**built**) | With 3 pairs planned, the gain after 2 is zero or negative | Skips the last pair (about 2.9 min) if the winner is re-scored |
 | Tied round | **Every** variant got a verdict, all are within the quality margin, and all fail the same questions | **None:** one variant was INCONCLUSIVE, so round 2 still runs |
 | Suspect question (**built**) | The base and every variant fail the same question | No time saved; warns a person that the question may be wrong |
 
-**Free checks first.** In run #400 the winner looked almost the same as the base (SSIM 0.9997). An existing
-rule rejects that, but it ran after the re-scoring. It now runs before. The outcome is the same.
+**Free checks first.** In run #400 an existing rule rejected the winner as nearly identical to the base, but
+only after the re-scoring. It now runs before. That rule also had a bug: it read the colour difference under
+the wrong name and always saw 0. This is fixed, and the `wizard` winner is borderline under the corrected
+rule (colour difference about 0.8, limit 0.8), so it may now be re-scored. Both cases are in the table below.
 
 **The confirmation rule cannot change a result.** Let X be how far the third pair's difference lies above
 the average difference of the first two. If the gain after two pairs is at most 0, the final gain is at most
@@ -148,7 +150,8 @@ requires it, and every structural check.
 | Setup | Keep round 2 | `--rounds 1` |
 |---|---|---|
 | Today | 34 min | 27 min |
-| With the changes built in step 2 | 25 min (1.3x) | 19 min (1.8x) |
+| Step 2, winner rejected by a free check | 25 min (1.3x) | 19 min (1.8x) |
+| Step 2, winner re-scored | 31 min (1.1x) | 24 min (1.4x) |
 | Variants on separate GitHub runners as well | not estimated | not estimated |
 
 These are sums from one log, not measurements, and leave out the effect of using one worker, which is
@@ -191,6 +194,10 @@ Reports of four earlier CI runs, replayed with `measure_baseline.py replay`. All
 - Two exports of the same recipe on one Mac: `wizard/v1` files and renders are byte-identical;
   `oak_tree/v1` files differ, and its renders differ by up to 20 of 255 in a few pixels. An answer store
   keyed on image bytes would miss for `oak_tree`.
+
+- **The judge did not separate the `wizard` variants.** All five judged variants got the same craft (95),
+  looks (8), outline (100) and reference (85) scores, although one differs clearly in colour (5.7) from the
+  base. A faster judge would not fix that.
 
 New runs write a `perf` section to `report.json` with time, model calls, waiting and memory per stage.
 

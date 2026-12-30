@@ -42,6 +42,10 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Automated `ski
 - Warning when the base and every judged variant fail the same question.
 - [Low-CPU design](docs/design/modular-low-cpu-design.md).
 
+#### Fixed
+- The "nearly identical to base" check always saw a colour difference of 0, so it could reject a variant that
+  had changed in colour.
+
 #### Changed
 - Checks that need no model run before confirmation re-scoring, so a rejected variant is not re-scored.
 - Confirmation stops after two of three pairs when the third cannot change the result.

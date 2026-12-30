@@ -1878,9 +1878,10 @@ def _compare_candidate_visual_diff(workdir: Path, cand_name: str) -> dict | None
     try:
         metrics = image_metrics.compare_images(base_imgs[0], cand_imgs[0])
         return {
-            "ssim": round(float(metrics.get("ssim", 1.0)), 4),
-            "mean_delta_e": round(float(metrics.get("mean_delta_e", 0.0)), 3),
-            "pct_changed": round(float(metrics.get("pct_changed", 0.0)), 3),
+            # No defaults: a missing field must not read as "identical".
+            "ssim": round(float(metrics["ssim"]), 4),
+            "mean_delta_e": round(float(metrics["delta_e"]), 3),
+            "pct_changed": round(100.0 * float(metrics["diff_pixel_ratio"]), 3),
         }
     except Exception:  # noqa: BLE001
         return None

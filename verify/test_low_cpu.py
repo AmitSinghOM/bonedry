@@ -103,6 +103,33 @@ def test_rejected_variant_is_not_rescored() -> None:
           and "anti-oscillation" in str(r.get("note")), str(r.get("note")))
 
 
+def test_colour_difference_is_measured() -> None:
+    import numpy as np
+
+    work = Path(tempfile.mkdtemp())
+    base = np.full((64, 64, 3), 60, dtype=np.uint8)
+    base[16:48, 16:48] = (150, 90, 60)
+    recoloured = base.copy()
+    recoloured[16:48, 16:48] = (60, 90, 150)
+    for name, img in (("base", base), ("same", base), ("recoloured", recoloured)):
+        out = work / "variants" / name / "out"
+        out.mkdir(parents=True)
+        ri._write_png_rgb(out / "r.contact.png", img)
+    same = ri._compare_candidate_visual_diff(work, "same")
+    changed = ri._compare_candidate_visual_diff(work, "recoloured")
+    check("an identical render has no colour difference", same is not None and same["mean_delta_e"] == 0.0, str(same))
+    check("a recoloured render is not taken for the same picture",
+          changed is not None and changed["mean_delta_e"] > 0.8 and changed["pct_changed"] > 20, str(changed))
+    import image_metrics
+    saved = image_metrics.compare_images
+    try:
+        image_metrics.compare_images = lambda *a, **k: {"ssim": 1.0}
+        check("a missing field means no comparison, not an identical picture",
+              ri._compare_candidate_visual_diff(work, "same") is None)
+    finally:
+        image_metrics.compare_images = saved
+
+
 def test_worker_choice() -> None:
     check("auto is 1 for a local model and 3 for a hosted one",
           ri.resolve_workers(0, True) == 1 and ri.resolve_workers(0, False) == 3)
@@ -208,6 +235,7 @@ def main() -> int:
     test_early_stop_never_changes_the_result()
     test_loop_stops_early_and_reports_it()
     test_rejected_variant_is_not_rescored()
+    test_colour_difference_is_measured()
     test_worker_choice()
     test_suspect_questions()
     test_model_calls_are_measured()
