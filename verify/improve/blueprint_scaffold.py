@@ -6649,7 +6649,7 @@ def build_design_spec(
             r"\b(?:torso|pelvis|waist|hips?|thighs?|shins?|legs?|arms?|hands?|feet|paws?|hooves|tail|wings?|belly|turrets?)\b",
             re.I,
         )
-        _scope_src = f"{name} {_strip_injected_brief_annotations(brief)} {reference_visual_reading} {str((plan.get("visual_understanding") or {}).get("reference_visual_reading") or "")}".lower()
+        _scope_src = f"{name} {_strip_injected_brief_annotations(brief)} {reference_visual_reading} {str((plan.get('visual_understanding') or {}).get('reference_visual_reading') or '')}".lower()
         saved_points = [
             sp for sp in saved_points
             if not any(tok not in _scope_src for tok in _body_parts_scope_re.findall(str(sp.get("q") or "").lower()))
