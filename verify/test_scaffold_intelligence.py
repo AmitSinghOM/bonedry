@@ -20,6 +20,7 @@ sys.path.insert(0, str(HERE / "improve"))
 
 import blueprint_scaffold as bs  # noqa: E402
 import judge_vision as jv  # noqa: E402
+import providers as prov  # noqa: E402
 
 
 def test_stage2_prompt_is_archetype_aware_without_fixed_asset_quotas() -> None:
@@ -3694,6 +3695,7 @@ def test_reference_image_strict_scope_no_hardcoding() -> None:
                 providers_path=None,
                 repo_root=ROOT,
                 verify_gate=False,
+                max_repairs=0,
                 min_overall_score=50.0,
                 judge_provider=dummy_p,
                 reference_image=ref_img,
