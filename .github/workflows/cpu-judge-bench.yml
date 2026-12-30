@@ -1,0 +1,46 @@
+# Temporary: compares CPU settings of the local judge on free runners. Read-only.
+name: CPU judge bench
+on:
+  push:
+    branches: [test/cpu-judge-bench]
+permissions:
+  contents: read
+jobs:
+  bench:
+    name: bench (${{ matrix.set }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    container: ghcr.io/rachel1hen/agentrig-ci:latest
+    strategy:
+      fail-fast: false
+      matrix:
+        set: [threads, build, image]
+    env:
+      AGENTRIG_VLM_REPO: Qwen/Qwen3-VL-4B-Instruct-GGUF
+    steps:
+      - uses: actions/checkout@v6
+      - shell: bash
+        run: |
+          git config --global --add safe.directory "$PWD"
+          lscpu | grep -E 'Model name|Thread|Core|L3|Flags' | sed -E 's/Flags:.*(avx2).*/has avx2/'; grep -oE 'avx512f|avx512_vnni|avx_vnni' /proc/cpuinfo | sort | uniq -c || true
+          curl -sSf https://sh.rustup.rs | sh -s -- -y -q --profile minimal
+          "$HOME/.cargo/bin/cargo" build --manifest-path kit/Cargo.toml --release -q
+          ln -sfn /opt/verify-web/node_modules verify/web/node_modules
+          python3 verify/improve/measure_baseline.py gate --recipe wizard/v1 --repeats 1 --renders --workdir gate
+          bash verify/improve/setup_llamacpp.sh .llamacpp
+      - if: matrix.set == 'build'
+        shell: bash
+        run: |
+          apt-get update -q && apt-get install -y -q --no-install-recommends libopenblas-dev
+          TAG=$(curl -sSf https://api.github.com/repos/ggml-org/llama.cpp/releases/latest | python3 -c 'import json,sys; print(json.load(sys.stdin)["tag_name"])')
+          git clone -q --depth 1 --branch "$TAG" https://github.com/ggml-org/llama.cpp src
+          C="-DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DLLAMA_OPENSSL=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF"
+          cmake -S src -B b-native $C -DGGML_NATIVE=ON > /dev/null && cmake --build b-native --target llama-server -j 4 > /dev/null
+          cmake -S src -B b-blas $C -DGGML_NATIVE=OFF -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON -DGGML_BLAS=ON -DGGML_BLAS_VENDOR=OpenBLAS > /dev/null && cmake --build b-blas --target llama-server -j 4 > /dev/null
+      - shell: bash
+        run: OPENBLAS_NUM_THREADS=2 python3 -u bench_judge.py ${{ matrix.set }}
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: bench-${{ matrix.set }}
+          path: out
