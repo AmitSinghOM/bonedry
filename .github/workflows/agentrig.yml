@@ -677,7 +677,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python3 -c "import yaml" 2>/dev/null || python3 -m pip install --quiet pyyaml
+          python3 -c "import yaml" 2>/dev/null || python3 -m pip install --break-system-packages --quiet pyyaml
           REQ="${{ inputs.recipe || 'auto' }}"
           RECIPES="$(python3 verify/improve/run_improve.py --list-recipes --recipe "${REQ}")"
           GATE_RECIPES="$(python3 verify/improve/run_improve.py --list-recipes --gate --recipe "${REQ}")"
