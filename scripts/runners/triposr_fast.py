@@ -185,6 +185,8 @@ def _strip_connected_border_backdrop(rgba_arr, orig_rgb=None):
             & (dist_bg <= 75.0)
         )
         q2: deque[tuple[int, int]] = deque()
+        b_seeds = border_mask[y_floor:, :] & shadow_eligible[y_floor:, :]
+        vis[y_floor:, :] |= b_seeds
         sy2, sx2 = np.where(vis[y_floor:, :])
         for r_y, r_x in zip(sy2.tolist(), sx2.tolist()):
             q2.append((y_floor + r_y, r_x))
