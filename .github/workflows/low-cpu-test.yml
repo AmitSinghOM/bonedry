@@ -1,0 +1,117 @@
+# Temporary: a 30-minute test of the low-CPU changes on free runners. Read-only; promotes nothing.
+name: Low-CPU test
+on:
+  push:
+    branches: [test/low-cpu-30min]
+permissions:
+  contents: read
+concurrency:
+  group: low-cpu-test
+  cancel-in-progress: true
+jobs:
+  kit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+      - run: cargo build --manifest-path kit/Cargo.toml --release
+      - uses: actions/upload-artifact@v6
+        with:
+          name: kit
+          path: kit/target/release/agentrig-kit
+
+  suites:
+    needs: kit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v7
+        with:
+          name: kit
+          path: kit/target/release
+      - run: |
+          chmod +x kit/target/release/agentrig-kit
+          sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends bubblewrap ffmpeg
+          # Ubuntu 24.04 blocks the unprivileged namespaces bwrap needs.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          python3 -m pip install --break-system-packages -q numpy==2.2.6 pyyaml==6.0.2 pillow trimesh scikit-image
+      - name: All suites
+        run: |
+          mkdir logs; fail=0
+          one() { n=$1; shift; if timeout 600 "$@" > logs/$n.log 2>&1; then echo "ok   $n"; else echo "FAIL $n"; touch logs/$n.failed; fi; }
+          for t in low_cpu ratchet judge_validity skill_gate glb_validate rust_accelerators cloud_local_handoff surgical_repair sandbox local_gen3d_t4; do one $t python3 verify/test_$t.py; done &
+          one improve python3 verify/test_improve.py &
+          one scaffold_intelligence python3 verify/test_scaffold_intelligence.py &
+          one video python3 verify/video/test_video_skill.py &
+          wait
+          for f in logs/*.failed; do [ -e "$f" ] || continue; fail=1; echo "== $f"; grep -E '^FAIL|Error' "${f%.failed}.log" | head -20; tail -15 "${f%.failed}.log"; done
+          grep -hiE 'skip' logs/sandbox.log logs/video.log | head || true
+          exit $fail
+
+  loop:
+    needs: kit
+    name: loop (${{ matrix.name }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    container: ghcr.io/rachel1hen/agentrig-ci:latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: wizard-1worker, recipe: wizard/v1, workers: 1, rounds: 1}
+          - {name: wizard-3workers, recipe: wizard/v1, workers: 3, rounds: 1}
+          - {name: wizard-2rounds, recipe: wizard/v1, workers: 0, rounds: 2}
+          - {name: oak-base, recipe: oak_tree/v1, workers: 0, rounds: 1}
+    env:
+      AGENTRIG_VLM_REPO: Qwen/Qwen3-VL-4B-Instruct-GGUF
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v7
+        with:
+          name: kit
+          path: kit/target/release
+      - name: Prepare
+        shell: bash
+        run: |
+          git config --global --add safe.directory "$PWD"
+          chmod +x kit/target/release/agentrig-kit
+          ln -sfn /opt/verify-web/node_modules verify/web/node_modules
+          grep -m1 'model name' /proc/cpuinfo; nproc; free -m | head -2; df -h . | tail -1
+          mkdir -p out
+      - name: Measure the gate twice, before the model starts
+        shell: bash
+        run: python3 verify/improve/measure_baseline.py gate --recipe "${{ matrix.recipe }}" --repeats 2 --renders --out out/gate.json
+      - name: Start the local judge
+        shell: bash
+        run: |
+          bash verify/improve/setup_llamacpp.sh .llamacpp
+          bash verify/improve/start_llamacpp.sh .llamacpp
+      - name: Improve loop (local judge, no text model, no secrets)
+        shell: bash
+        run: |
+          cat > providers.test.yml <<'YAML'
+          version: 1
+          judge:
+            - id: llamacpp_qwen3vl
+              kind: openai
+              base_url: http://127.0.0.1:8080/v1
+              model: qwen3-vl-local
+              extra_body:
+                chat_template_kwargs: {enable_thinking: false, thinking: false}
+          text: {base_url: "http://127.0.0.1:9/v1", prefer: [none], discover: false, rotate: false}
+          decider: {base_url: "http://127.0.0.1:9/v1", prefer: [none], discover: false, rotate: false}
+          YAML
+          rc=0
+          timeout 1440 python3 -u verify/improve/run_improve.py --recipe "${{ matrix.recipe }}" \
+            --providers providers.test.yml --workdir improve-run --publish out/improve \
+            --rounds ${{ matrix.rounds }} --max-variants 2 --workers ${{ matrix.workers }} || rc=$?
+          echo "loop exit $rc (0 promoted, 4 nothing better)"
+          find out/improve -type f ! -name 'report.*' -delete || true
+          cat out/improve/*/report.md >> "$GITHUB_STEP_SUMMARY" || true
+          [ "$rc" -eq 0 ] || [ "$rc" -eq 4 ]
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: result-${{ matrix.name }}
+          path: out
